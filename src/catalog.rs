@@ -149,7 +149,6 @@ pub fn axe3() -> &'static Catalog {
     })
 }
 
-/// The untouched 32.6 tables upstream's decode goldens were made with.
 /// Catalog the app reads: starts as `axe3()`; swapped once a walk cache is loaded.
 pub fn current() -> &'static Catalog {
     *current_lock().read().unwrap()
@@ -175,6 +174,7 @@ pub fn fallback_for(firmware: (u8, u8)) -> &'static Catalog {
     }
 }
 
+/// The untouched 32.6 tables upstream's decode goldens were made with.
 #[allow(dead_code)] // wired into the connect flow by the next task
 pub fn axe3_base() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
@@ -270,8 +270,13 @@ pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkReco
                 .filter(|s| *s != 0.0)
                 .unwrap_or(1.0);
             let (min, max) = (f64::from(r.min) * scale, f64::from(r.max) * scale);
-            if let Some(labels) = &r.labels {
-                if enums.and_then(|e| e.get(&r.id.to_string())) != Some(labels) {
+            let base_labels = enums.and_then(|e| e.get(&r.id.to_string()));
+            if r.labels.as_ref().is_some_and(Vec::is_empty)
+                && base_labels.is_some_and(|l| !l.is_empty())
+            {
+                // The unit lists no labels (e.g. GLOBAL 80-91, CC pick lists): keep the base's.
+            } else if let Some(labels) = &r.labels {
+                if base_labels != Some(labels) {
                     f.enums.insert(r.id.to_string(), labels.clone());
                 }
                 if row.is_none_or(|w| w.enum_count.is_some_and(|n| n as usize != labels.len())) {
@@ -279,7 +284,7 @@ pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkReco
                         r.id,
                         RangeRow {
                             display_min: 0.0,
-                            display_max: (labels.len() - 1) as f64,
+                            display_max: labels.len().saturating_sub(1) as f64,
                             typecode: Some(r.tc),
                             kind: Some("enum".into()),
                             enum_count: Some(labels.len() as u32),
@@ -532,6 +537,49 @@ mod tests {
             }
         }
         assert_eq!(c.params.len(), o.params.len());
+        assert_eq!(
+            t.params_by_family.keys().collect::<Vec<_>>(),
+            ot.params_by_family.keys().collect::<Vec<_>>()
+        );
+        let names = |v: &Vec<TableParam>| {
+            v.iter()
+                .map(|p| (p.param_id, p.name.clone(), p.unit.clone()))
+                .collect::<Vec<_>>()
+        };
+        for (fam, v) in &t.params_by_family {
+            assert_eq!(names(v), names(&ot.params_by_family[fam]), "{fam}");
+        }
+        for (fam, r) in &t.ranges {
+            for (pid, row) in r {
+                let orow = &ot.ranges[fam][pid];
+                assert_eq!(
+                    (row.typecode, &row.kind, row.enum_count),
+                    (orow.typecode, &orow.kind, orow.enum_count),
+                    "{fam}/{pid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_walked_labels_keep_base_labels() {
+        let (fam, _) = axe3_base().family_for_effect(1).unwrap();
+        assert_eq!(fam.family, "GLOBAL");
+        let r = WalkRecord {
+            block: 1,
+            id: 80,
+            tc: 32,
+            min: 1.0,
+            max: 162.0,
+            def: 0.0,
+            step: 0.0,
+            labels: Some(vec![]),
+            unit: None,
+        };
+        let c = catalog_from_walk(axe3_base(), (40, 1), &[r]);
+        let t = &c.block_param_model.tables;
+        assert_eq!(t.enum_overrides["GLOBAL"]["80"].len(), 162);
+        assert_eq!(t.ranges["GLOBAL"][&80].enum_count, Some(162));
     }
 
     #[test]

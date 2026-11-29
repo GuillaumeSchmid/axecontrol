@@ -16,24 +16,43 @@ struct CacheFile {
     records: Vec<WalkRecord>,
 }
 
-pub fn path_for(firmware: (u8, u8)) -> PathBuf {
+/// `None` when neither XDG_DATA_HOME nor HOME is set: no cache (never relative to the cwd).
+pub fn path_for(firmware: (u8, u8)) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join(format!(
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })?;
+    Some(base.join(format!(
         "axecontrol/catalog/axe3-{}.{:02}.json",
         firmware.0, firmware.1
-    ))
+    )))
+}
+
+fn no_home() {
+    eprintln!("catalog cache: neither XDG_DATA_HOME nor HOME is set; no cache");
 }
 
 pub fn load(firmware: (u8, u8)) -> Option<Vec<WalkRecord>> {
-    load_from(&path_for(firmware), firmware)
+    let Some(p) = path_for(firmware) else {
+        no_home();
+        return None;
+    };
+    load_from(&p, firmware)
 }
 
+/// Skipped (with a warning) when there is no data directory.
 pub fn save(firmware: (u8, u8), records: &[WalkRecord]) -> io::Result<()> {
-    save_to(&path_for(firmware), firmware, records)
+    match path_for(firmware) {
+        Some(p) => save_to(&p, firmware, records),
+        None => {
+            no_home();
+            Ok(())
+        }
+    }
 }
 
 pub fn load_from(path: &Path, firmware: (u8, u8)) -> Option<Vec<WalkRecord>> {
@@ -108,7 +127,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(v["model"], 16);
         assert_eq!(v["firmware"], serde_json::json!([33, 2]));
-        assert!(path_for((33, 2)).ends_with("axecontrol/catalog/axe3-33.02.json"));
+        assert!(
+            path_for((33, 2))
+                .unwrap()
+                .ends_with("axecontrol/catalog/axe3-33.02.json")
+        );
     }
 
     #[test]
