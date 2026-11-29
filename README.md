@@ -40,6 +40,17 @@ Upstream's verified device is the FM3; upstream Axe-Fx III support is beta.
 - Non-amp blocks decode channel A only: when a scene uses another channel, that
   block's params are shown read-only.
 
+## Preset browser
+
+The **Presets** button in the top bar opens a side panel listing the unit's stored
+presets ("000 Name"), with a case-insensitive search. Clicking a row switches to that
+preset (only while connected and no definition walk runs); empty slots are dimmed.
+The names are read once per connection, after the first grid read, and again with
+**Refresh**: one read-only query (fn 0x01 sub 0x2A) per slot, from 0 until the unit
+answers a non-zero status. On the owner's unit (fw 33.02) the directory returns 512
+names, and indexes 512 and above answer status 0x05; prev/next wrap at the directory
+size once it is known. The fake unit serves a few captured names, `<EMPTY>` up to 511.
+
 ## Build and run
 
 ```sh

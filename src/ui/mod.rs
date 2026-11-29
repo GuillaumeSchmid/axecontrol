@@ -1,6 +1,7 @@
 mod block;
 mod capture;
 mod grid;
+mod presets;
 mod state;
 pub mod theme;
 mod topbar;
@@ -28,6 +29,7 @@ pub struct AxeApp {
     /// Empty means only verified families are writable.
     calibration: Calibration,
     capture: capture::CaptureUi,
+    presets: presets::PresetsUi,
 }
 
 /// `AXECONTROL_FAKE=<.syx>` runs against a fake unit; otherwise the first Fractal MIDI port.
@@ -49,7 +51,7 @@ impl AxeApp {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        // Fake mode never walks: FakeLink answers no definition queries.
+        // Fake mode never walks: FakeLink answers no definition queries (it does serve names).
         let store = if std::env::var_os("AXECONTROL_FAKE").is_some() {
             worker::Store::Off
         } else {
@@ -73,6 +75,7 @@ impl AxeApp {
             transport: Default::default(),
             calibration,
             capture: Default::default(),
+            presets: Default::default(),
         }
     }
 }
@@ -139,6 +142,7 @@ impl eframe::App for AxeApp {
                 catalog::current(),
                 &self.tx,
             );
+            presets::show(ui, &mut self.state, &mut self.presets, &self.tx);
             egui::CentralPanel::default().show(ui, |ui| self.central(ui));
         });
     }
@@ -146,7 +150,13 @@ impl eframe::App for AxeApp {
 
 impl AxeApp {
     fn central(&mut self, ui: &mut egui::Ui) {
-        if topbar::show(ui, &mut self.state, &mut self.name_buf, &self.tx) {
+        if topbar::show(
+            ui,
+            &mut self.state,
+            &mut self.name_buf,
+            &mut self.presets.open,
+            &self.tx,
+        ) {
             self.state.connection = ConnState::Connecting;
         }
         ui.separator();

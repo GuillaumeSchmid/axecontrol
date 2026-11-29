@@ -3,7 +3,6 @@
 use super::state::{AppState, ConnState};
 use super::theme::AMBER;
 use crate::catalog;
-use crate::device::driver::PRESET_COUNT;
 use crate::device::worker::Command;
 use eguidev::DevUiExt;
 use std::sync::mpsc::Sender;
@@ -44,8 +43,13 @@ fn name_field_outcome(
     name_edit_outcome(lost_focus, enter && focused, escape && focused, buf != name)
 }
 
-fn prev_preset(n: u16) -> u16 {
-    (n + PRESET_COUNT - 1) % PRESET_COUNT
+/// `count` slots (`AppState::preset_count`); wraps both ways.
+fn prev_preset(n: u16, count: u16) -> u16 {
+    (n % count + count - 1) % count
+}
+
+fn next_preset(n: u16, count: u16) -> u16 {
+    (n % count + 1) % count
 }
 
 /// Baseline like "32.6" as (major, minor).
@@ -58,18 +62,21 @@ fn shows_catalog_badge(firmware: (u8, u8), baseline: &str) -> bool {
     parse_baseline(baseline) != Some(firmware)
 }
 
-/// `name_buf` is the preset-name edit buffer (owned by the app).
+/// `name_buf` is the preset-name edit buffer (owned by the app); `presets_open` toggles
+/// the preset browser.
 /// Returns true when Connect was pressed (the app shows "Connecting").
 pub fn show(
     ui: &mut egui::Ui,
     st: &mut AppState,
     name_buf: &mut String,
+    presets_open: &mut bool,
     tx: &Sender<Command>,
 ) -> bool {
     let mut connect = false;
     let mut committed = None;
     let mut switched = false;
     let writable = st.can_write();
+    let count = st.preset_count();
     ui.horizontal_wrapped(|ui| {
         let (label, status) = match &st.connection {
             ConnState::Connected { .. } => ("Reconnect", "Connected".to_string()),
@@ -94,16 +101,17 @@ pub fn show(
             }
         }
         ui.separator();
+        ui.dev_toggle_value("topbar.presets", presets_open, "Presets");
         if let Some((n, name)) = &st.preset {
             // Disabled while disconnected or walking (`AppState::can_write`).
             ui.add_enabled_ui(writable, |ui| {
                 let mut select = None;
                 if ui.dev_button("topbar.preset_prev", "<").clicked() {
-                    select = Some(prev_preset(*n));
+                    select = Some(prev_preset(*n, count));
                 }
                 ui.dev_label("topbar.preset_number", format!("{n:03}"));
                 if ui.dev_button("topbar.preset_next", ">").clicked() {
-                    select = Some((n + 1) % PRESET_COUNT);
+                    select = Some(next_preset(*n, count));
                 }
                 if let Some(p) = select {
                     let _ = tx.send(Command::SelectPreset(p));
@@ -190,8 +198,17 @@ mod tests {
 
     #[test]
     fn prev_on_zero_wraps_to_last_slot() {
-        assert_eq!(prev_preset(0), 1023);
-        assert_eq!(prev_preset(5), 4);
+        assert_eq!(prev_preset(0, 1024), 1023);
+        assert_eq!(prev_preset(5, 1024), 4);
+        // the directory size learned from the name load (512 on the owner's unit)
+        assert_eq!(prev_preset(0, 512), 511);
+        assert_eq!(next_preset(511, 512), 0);
+        assert_eq!(next_preset(3, 512), 4);
+        assert_eq!(
+            next_preset(700, 512),
+            189,
+            "a number past the directory stays in it"
+        );
     }
 
     #[test]

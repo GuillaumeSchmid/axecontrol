@@ -2,6 +2,7 @@
 
 use crate::codec::block_params::DecodedBlock;
 use crate::codec::body::PresetBody;
+use crate::device::driver::PRESET_COUNT;
 use crate::device::link::Dir;
 use crate::device::worker::Event;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -42,6 +43,10 @@ pub struct AppState {
     pub walk: Option<(usize, usize)>,
     /// An earlier walk of this firmware failed with this error, so none ran on this connect.
     pub walk_blocked: Option<String>,
+    /// Stored preset names (index = preset number), once loaded on this connection.
+    pub preset_names: Option<Vec<String>>,
+    /// Names read so far while the name load runs.
+    pub names_loading: Option<u16>,
 }
 
 impl Default for AppState {
@@ -62,6 +67,8 @@ impl Default for AppState {
             last_read: BTreeMap::new(),
             walk: None,
             walk_blocked: None,
+            preset_names: None,
+            names_loading: None,
         }
     }
 }
@@ -76,6 +83,14 @@ impl AppState {
     /// sent during the walk would only queue behind it and fire when it ends.
     pub fn can_write(&self) -> bool {
         self.is_connected() && self.walk.is_none()
+    }
+
+    /// Preset slots: the directory size from the name load, else `PRESET_COUNT`.
+    pub fn preset_count(&self) -> u16 {
+        match &self.preset_names {
+            Some(n) if !n.is_empty() => u16::try_from(n.len()).unwrap_or(PRESET_COUNT),
+            _ => PRESET_COUNT,
+        }
     }
 
     /// Status-bar notice when no walk ran because an earlier one failed on this firmware.
@@ -197,6 +212,8 @@ impl AppState {
                 self.last_error = None;
                 self.walk = None;
                 self.walk_blocked = None;
+                self.preset_names = None; // another unit, maybe: reloaded after the grid
+                self.names_loading = None;
             }
             // The last grid stays on screen so the layout survives a cable pull.
             Event::Disconnected(why) => {
@@ -204,6 +221,7 @@ impl AppState {
                 self.tuner_closed(); // the worker dropped it
                 self.walk = None;
                 self.walk_blocked = None;
+                self.names_loading = None;
             }
             Event::Preset { number, name } => self.preset = Some((number, name)),
             Event::Grid { body, blocks } => {
@@ -223,7 +241,16 @@ impl AppState {
             Event::Tempo(t) => self.tempo = t,
             Event::TunerHz(hz) => self.tuner_hz = Some(hz),
             Event::ParamAck { .. } => {}
-            Event::Error(e) => self.last_error = Some(e),
+            Event::Error(e) => {
+                // The load runs alone on the worker, so an error during it is its failure.
+                self.names_loading = None;
+                self.last_error = Some(e);
+            }
+            Event::PresetNamesProgress(n) => self.names_loading = Some(n),
+            Event::PresetNames(names) => {
+                self.names_loading = None;
+                self.preset_names = Some(names);
+            }
             Event::WalkProgress { index, count, .. } => {
                 self.walk = Some((index, count));
                 self.walk_blocked = None;
@@ -517,6 +544,26 @@ mod tests {
             walked: true,
         });
         assert_eq!(s.walk, None);
+    }
+
+    #[test]
+    fn preset_count_follows_the_directory() {
+        let mut s = connected();
+        assert_eq!(s.preset_count(), PRESET_COUNT);
+        s.apply(Event::PresetNamesProgress(0));
+        assert_eq!(s.names_loading, Some(0));
+        s.apply(Event::PresetNames(vec!["A".into(); 512]));
+        assert_eq!((s.preset_count(), s.names_loading), (512, None));
+        s.apply(Event::PresetNamesProgress(64));
+        s.apply(Event::Error("no reply to preset name query".into()));
+        assert_eq!(s.names_loading, None);
+        assert_eq!(s.preset_count(), 512, "a failed reload keeps the last list");
+        s.apply(Event::Connected {
+            port: "p".into(),
+            model: 0x10,
+            firmware: (33, 2),
+        });
+        assert_eq!(s.preset_count(), PRESET_COUNT);
     }
 
     #[test]
