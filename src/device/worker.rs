@@ -52,6 +52,8 @@ pub enum Command {
     SetCalibration(Calibration),
     /// Stop a running definition walk (between queries); nothing is written.
     CancelWalk,
+    /// Walk the unit's definitions again after a failed walk (clears the failure marker).
+    ReadDefinitions,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +97,9 @@ pub enum Event {
     },
     /// The walk was cancelled or failed; the fallback catalog stays, nothing was written.
     WalkFailed(String),
+    /// No cache, and an earlier walk of this firmware failed with this error: not walked
+    /// again until `Command::ReadDefinitions`.
+    WalkBlocked(String),
     Frame {
         dir: Dir,
         at: Instant,
@@ -153,23 +158,50 @@ pub enum Store {
 }
 
 impl Store {
-    fn load(&self, fw: (u8, u8)) -> Option<Vec<WalkRecord>> {
+    /// The cache file for `fw`; `None`: no cache (store off, or no data directory).
+    fn path(&self, fw: (u8, u8)) -> Option<std::path::PathBuf> {
         match self {
             Store::Off => None,
-            Store::Default => catalog_store::load(fw),
+            Store::Default => {
+                let p = catalog_store::path_for(fw);
+                if p.is_none() {
+                    eprintln!("catalog cache: neither XDG_DATA_HOME nor HOME is set; no cache");
+                }
+                p
+            }
             #[cfg(test)]
-            Store::Dir(d) => catalog_store::load_from(&d.join(catalog_store::file_name(fw)), fw),
+            Store::Dir(d) => Some(d.join(catalog_store::file_name(fw))),
         }
     }
 
+    fn load(&self, fw: (u8, u8)) -> Option<Vec<WalkRecord>> {
+        catalog_store::load_from(&self.path(fw)?, fw)
+    }
+
+    /// Skipped when there is no cache path.
     fn save(&self, fw: (u8, u8), records: &[WalkRecord]) -> std::io::Result<()> {
-        match self {
-            Store::Off => Ok(()),
-            Store::Default => catalog_store::save(fw, records),
-            #[cfg(test)]
-            Store::Dir(d) => {
-                catalog_store::save_to(&d.join(catalog_store::file_name(fw)), fw, records)
-            }
+        self.path(fw)
+            .map_or(Ok(()), |p| catalog_store::save_to(&p, fw, records))
+    }
+
+    fn failed(&self, fw: (u8, u8)) -> Option<String> {
+        catalog_store::failed(&self.path(fw)?)
+    }
+
+    /// Best effort: a marker that cannot be written only means the next connect walks again.
+    fn mark_failed(&self, fw: (u8, u8), error: &str) {
+        if let Some(p) = self.path(fw)
+            && let Err(e) = catalog_store::mark_failed(&p, error)
+        {
+            eprintln!("catalog cache: could not write the failure marker: {e}");
+        }
+    }
+
+    fn clear_failed(&self, fw: (u8, u8)) {
+        if let Some(p) = self.path(fw)
+            && let Err(e) = catalog_store::clear_failed(&p)
+        {
+            eprintln!("catalog cache: could not remove the failure marker: {e}");
         }
     }
 }
@@ -221,6 +253,8 @@ struct Worker {
     /// Commands that arrived during a walk; they run once it ends.
     queued: Vec<Command>,
     drv: Option<Axe3Driver>,
+    /// Firmware of the unit last connected.
+    firmware: Option<(u8, u8)>,
     capture: bool,
     calibration: Calibration,
     tuner: bool,
@@ -295,6 +329,7 @@ impl Worker {
             built: None,
             queued: Vec::new(),
             drv: None,
+            firmware: None,
             capture: false,
             calibration: Calibration::default(),
             tuner: false,
@@ -459,6 +494,7 @@ impl Worker {
             }
             return;
         };
+        self.firmware = Some(firmware);
         self.tuner = false;
         self.refresh_at = None;
         self.refresh_first = None;
@@ -488,7 +524,11 @@ impl Worker {
         });
         self.reread();
         if cached.is_none() && !matches!(self.store, Store::Off) && self.drv.is_some() {
-            self.walk(firmware);
+            // A unit that froze on an earlier walk is not walked again unasked.
+            match self.store.failed(firmware) {
+                Some(e) => self.emit(Event::WalkBlocked(e)),
+                None => self.walk(firmware),
+            }
         }
     }
 
@@ -577,8 +617,16 @@ impl Worker {
             Ok(_) => return self.emit(Event::WalkFailed("the unit listed no definitions".into())),
             Err(WalkError::Link(e)) => return self.drop_device(e.to_string()),
             Err(WalkError::Cancelled) if !by_user => return,
-            Err(WalkError::NotAlive { .. } | WalkError::Timeout { .. }) => {
-                return self.emit(Event::WalkFailed(WALK_SILENT.into()));
+            Err(
+                e @ (WalkError::NotAlive { .. }
+                | WalkError::Timeout { .. }
+                | WalkError::Implausible { .. }),
+            ) => {
+                self.store.mark_failed(firmware, &e.to_string());
+                return self.emit(Event::WalkFailed(match e {
+                    WalkError::Implausible { .. } => format!("{e}; keeping the built-in catalog"),
+                    _ => WALK_SILENT.into(),
+                }));
             }
             Err(e) => {
                 return self.emit(Event::WalkFailed(format!(
@@ -593,6 +641,7 @@ impl Worker {
                 "could not save the catalog cache: {e}"
             )));
         }
+        self.store.clear_failed(firmware);
         self.built = None; // fresh records (the cache may have been deleted to force this walk)
         let cat = self.build(firmware, &records);
         self.use_catalog(cat);
@@ -647,6 +696,14 @@ impl Worker {
             _ => {}
         }
         match c {
+            Command::ReadDefinitions => {
+                if let Some(fw) = self.firmware
+                    && !matches!(self.store, Store::Off)
+                {
+                    self.store.clear_failed(fw);
+                    self.walk(fw);
+                }
+            }
             Command::Refresh => self.request_refresh(),
             Command::SetParam { eid, pid, value } => {
                 if self.with(|d| d.set_param(eid, pid, value)).is_some() {

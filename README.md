@@ -82,20 +82,28 @@ cd upstream/forgefx-midi && npx tsx ../../tools/export-catalog/export.ts
 
 The first time the app connects to a firmware it has no cache for, it reads the
 effect definitions from the unit (read-only queries, a few minutes). A banner at the
-top shows the progress and has a Cancel button; the block panel is read-only
-meanwhile, and edits made elsewhere run once the walk ends. The result is cached in
+top shows the progress and has a Cancel button; the block panel and every write
+control in the top bar and transport are read-only meanwhile. The result is cached in
 
 ```
-$XDG_DATA_HOME/axecontrol/catalog/axe3-<major>.<minor>.json
+$XDG_DATA_HOME/axecontrol/catalog/axe3-<major>.<minor:02>.json
 ```
 
 (`~/.local/share/axecontrol/catalog/axe3-33.02.json` by default), and later
 connections on that firmware read the cache and never walk again. Until a walk
 completes, the app uses the embedded catalog (32.6 tables, plus the 33.02 overlay on
-33.02). A cancelled or failed walk writes nothing and is retried on the next connect.
-If the unit stops answering mid-walk, the walk stops and the status bar says so;
-power-cycle the unit if it stays unresponsive. To force a new walk, delete the cache
-file. Fake mode (`AXECONTROL_FAKE`) never walks.
+33.02). A cancelled walk, or one ended by a disconnect, writes nothing and is retried
+on the next connect.
+
+If the unit stops answering mid-walk (or answers implausibly), the walk stops, the
+status bar says so, and a failure marker `axe3-<major>.<minor:02>.failed` (the error and
+a unix time) is written next to where the cache would be. Power-cycle the unit if it
+stays unresponsive. While the marker exists, connecting on that firmware does not walk
+again: the app uses the embedded catalog and the status bar shows "Reading effect
+definitions failed earlier on this firmware: <error>" with a **Read definitions**
+button, which removes the marker and walks. A successful walk removes the marker too
+(deleting it by hand works as well). To force a new walk, delete the cache file. Fake
+mode (`AXECONTROL_FAKE`) never walks.
 
 The TypeScript walk the embedded overlay was built with stays as a developer
 reference (same read-only queries; quit any other MIDI client first):

@@ -1,4 +1,5 @@
-//! Per-firmware walk cache: `$XDG_DATA_HOME/axecontrol/catalog/axe3-<major>.<minor:02>.json`.
+//! Per-firmware walk cache: `$XDG_DATA_HOME/axecontrol/catalog/axe3-<major>.<minor:02>.json`,
+//! and next to it `axe3-<major>.<minor:02>.failed` once a walk of that firmware failed.
 
 use crate::codec::axe3::MODEL;
 use crate::device::walk::WalkRecord;
@@ -33,26 +34,39 @@ pub fn file_name(firmware: (u8, u8)) -> String {
     format!("axe3-{}.{:02}.json", firmware.0, firmware.1)
 }
 
-fn no_home() {
-    eprintln!("catalog cache: neither XDG_DATA_HOME nor HOME is set; no cache");
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
-pub fn load(firmware: (u8, u8)) -> Option<Vec<WalkRecord>> {
-    let Some(p) = path_for(firmware) else {
-        no_home();
-        return None;
-    };
-    load_from(&p, firmware)
+/// The failure marker that goes with the cache file `cache`.
+fn marker(cache: &Path) -> PathBuf {
+    cache.with_extension("failed")
 }
 
-/// Skipped (with a warning) when there is no data directory.
-pub fn save(firmware: (u8, u8), records: &[WalkRecord]) -> io::Result<()> {
-    match path_for(firmware) {
-        Some(p) => save_to(&p, firmware, records),
-        None => {
-            no_home();
-            Ok(())
-        }
+/// The error a failed walk left for this cache, if any.
+pub fn failed(cache: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(marker(cache)).ok()?;
+    let v: Option<serde_json::Value> = serde_json::from_str(&text).ok();
+    Some(match v.as_ref().and_then(|v| v["error"].as_str()) {
+        Some(e) => e.to_string(),
+        None => text.trim().to_string(), // hand-edited or truncated: still a marker
+    })
+}
+
+pub fn mark_failed(cache: &Path, error: &str) -> io::Result<()> {
+    if let Some(dir) = cache.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let v = serde_json::json!({ "error": error, "failed_at": unix_now() });
+    std::fs::write(marker(cache), v.to_string())
+}
+
+pub fn clear_failed(cache: &Path) -> io::Result<()> {
+    match std::fs::remove_file(marker(cache)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -84,9 +98,7 @@ pub fn save_to(path: &Path, firmware: (u8, u8), records: &[WalkRecord]) -> io::R
     let file = CacheFile {
         model: MODEL,
         firmware,
-        walked_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
+        walked_at: unix_now(),
         records: records.to_vec(),
     };
     let tmp = path.with_extension("json.tmp");
@@ -95,14 +107,22 @@ pub fn save_to(path: &Path, firmware: (u8, u8), records: &[WalkRecord]) -> io::R
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("axecontrol-store-{name}-{}", std::process::id()));
+    /// A fresh temp cache dir, removed when dropped.
+    pub(crate) struct StoreDir(pub PathBuf);
+
+    impl Drop for StoreDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(crate) fn store_dir(name: &str) -> StoreDir {
+        let d = std::env::temp_dir().join(format!("axecontrol-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        d
+        StoreDir(d)
     }
 
     fn rec() -> WalkRecord {
@@ -121,25 +141,22 @@ mod tests {
 
     #[test]
     fn store_round_trip() {
-        let p = dir("rt").join("sub/axe3-33.02.json");
+        let d = store_dir("store-rt");
+        let p = d.0.join("sub").join(file_name((33, 2)));
         save_to(&p, (33, 2), &[rec()]).unwrap();
         assert_eq!(load_from(&p, (33, 2)), Some(vec![rec()]));
         assert!(!p.with_extension("json.tmp").exists());
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(v["model"], 16);
         assert_eq!(v["firmware"], serde_json::json!([33, 2]));
-        assert!(
-            path_for((33, 2))
-                .unwrap()
-                .ends_with("axecontrol/catalog/axe3-33.02.json")
-        );
+        assert!(p.ends_with("sub/axe3-33.02.json"));
     }
 
     #[test]
     fn corrupt_cache_is_ignored() {
-        let d = dir("bad");
-        std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("c.json");
+        let d = store_dir("store-bad");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let p = d.0.join("c.json");
         assert_eq!(load_from(&p, (33, 2)), None); // missing
         std::fs::write(&p, b"{\"model\":16,\"firmware\":[33,2],\"rec").unwrap(); // truncated
         assert_eq!(load_from(&p, (33, 2)), None);
@@ -147,8 +164,22 @@ mod tests {
 
     #[test]
     fn firmware_mismatch_is_ignored() {
-        let p = dir("fw").join("c.json");
+        let d = store_dir("store-fw");
+        let p = d.0.join("c.json");
         save_to(&p, (33, 2), &[rec()]).unwrap();
         assert_eq!(load_from(&p, (34, 0)), None);
+    }
+
+    #[test]
+    fn failure_marker_round_trip() {
+        let d = store_dir("store-marker");
+        let p = d.0.join(file_name((33, 2)));
+        assert_eq!(failed(&p), None);
+        clear_failed(&p).unwrap(); // none yet: fine
+        mark_failed(&p, "no reply at block 58 param 3").unwrap();
+        assert!(d.0.join("axe3-33.02.failed").exists());
+        assert_eq!(failed(&p).as_deref(), Some("no reply at block 58 param 3"));
+        clear_failed(&p).unwrap();
+        assert_eq!(failed(&p), None);
     }
 }

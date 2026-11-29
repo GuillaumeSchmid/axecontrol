@@ -100,9 +100,23 @@ impl eframe::App for AxeApp {
         let devmcp = self.devmcp.clone();
         eguidev::frame_scope(&devmcp, ui, "root", |ui| {
             // Bottom panel so an error can never be clipped by the scrolling block panel.
-            if let Some(e) = &self.state.last_error {
+            let blocked = self.state.walk_blocked_notice();
+            if self.state.last_error.is_some() || blocked.is_some() {
                 egui::Panel::bottom("status_bar").show(ui, |ui| {
-                    ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
+                    if let Some(text) = blocked {
+                        ui.horizontal(|ui| {
+                            ui.dev_label(
+                                "walk.blocked",
+                                egui::RichText::new(text).color(theme::AMBER),
+                            );
+                            if ui.dev_button("walk.retry", "Read definitions").clicked() {
+                                let _ = self.tx.send(Command::ReadDefinitions);
+                            }
+                        });
+                    }
+                    if let Some(e) = &self.state.last_error {
+                        ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
+                    }
                 });
             }
             if let Some(text) = self.state.walk_banner() {

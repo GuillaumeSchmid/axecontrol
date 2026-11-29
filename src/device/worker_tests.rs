@@ -691,19 +691,8 @@ fn worker_closes_the_tuner_on_shutdown() {
 
 // --- definition walk ---------------------------------------------------------------------
 
-/// A fresh temp cache dir, removed when dropped.
-struct StoreDir(std::path::PathBuf);
-
-impl Drop for StoreDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn store_dir(name: &str) -> StoreDir {
-    let d = std::env::temp_dir().join(format!("axecontrol-walk-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    StoreDir(d)
+fn store_dir(name: &str) -> crate::catalog_store::tests::StoreDir {
+    crate::catalog_store::tests::store_dir(&format!("walk-{name}"))
 }
 
 /// Next event matching `pick`, waiting long enough for a whole test walk.
@@ -872,4 +861,62 @@ fn disconnect_during_walk_is_not_a_walk_failure() {
     });
     assert_eq!(why, "disconnected");
     assert!(!tmp.0.join("axe3-33.01.json").exists());
+}
+
+fn blocked(e: &Event) -> Option<String> {
+    match e {
+        Event::WalkProgress { .. } => panic!("walked despite the failure marker"),
+        Event::WalkBlocked(m) => Some(m.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn failed_walk_marks_and_does_not_rewalk() {
+    let tmp = store_dir("marked");
+    let dir = tmp.0.clone();
+    let link = TestLink::walking();
+    link.walk_budget.store(100, Ordering::SeqCst);
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
+    tx.send(Command::Connect).unwrap();
+    wait_walk(&rx, walk_failed);
+    let marker = dir.join("axe3-33.01.failed");
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&marker).expect("marker written")).unwrap();
+    let error = v["error"].as_str().unwrap().to_string();
+    assert!(error.starts_with("no reply at block"), "{error}");
+    assert!(v["failed_at"].as_u64().unwrap() > 0);
+    drop(tx);
+
+    let again = TestLink::walking();
+    let (tx, rx) = start_store(&again, timing(), Store::Dir(dir.clone()));
+    tx.send(Command::Connect).unwrap();
+    wait(&rx, is_grid); // usable on the fallback catalog
+    assert_eq!(wait(&rx, blocked), error);
+    while let Ok(e) = rx.recv_timeout(Duration::from_millis(200)) {
+        assert!(!matches!(e, Event::WalkProgress { .. }), "walked again");
+    }
+    assert!(
+        !again.fake.sent().iter().any(|f| is_def_query(f)),
+        "no definition query after a failed walk"
+    );
+    assert!(marker.exists());
+    drop(tx);
+}
+
+#[test]
+fn read_definitions_retries() {
+    let tmp = store_dir("retry");
+    let dir = tmp.0.clone();
+    let cache = dir.join("axe3-33.01.json");
+    crate::catalog_store::mark_failed(&cache, "no reply at block 1 param 0").unwrap();
+    let link = TestLink::walking();
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
+    tx.send(Command::Connect).unwrap();
+    wait(&rx, blocked);
+    tx.send(Command::ReadDefinitions).unwrap();
+    wait_walk(&rx, walked);
+    assert!(!dir.join("axe3-33.01.failed").exists(), "marker removed");
+    assert!(cache.exists(), "the retry is cached");
+    assert!(link.fake.sent().iter().any(|f| is_def_query(f)));
 }

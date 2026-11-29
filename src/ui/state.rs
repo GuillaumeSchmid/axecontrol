@@ -40,6 +40,8 @@ pub struct AppState {
     pub last_read: BTreeMap<(u16, Option<u8>, u16), u16>,
     /// `(blocks done, block count)` while the unit's definitions are being read.
     pub walk: Option<(usize, usize)>,
+    /// An earlier walk of this firmware failed with this error, so none ran on this connect.
+    pub walk_blocked: Option<String>,
 }
 
 impl Default for AppState {
@@ -59,6 +61,7 @@ impl Default for AppState {
             last_error: None,
             last_read: BTreeMap::new(),
             walk: None,
+            walk_blocked: None,
         }
     }
 }
@@ -73,6 +76,14 @@ impl AppState {
     /// sent during the walk would only queue behind it and fire when it ends.
     pub fn can_write(&self) -> bool {
         self.is_connected() && self.walk.is_none()
+    }
+
+    /// Status-bar notice when no walk ran because an earlier one failed on this firmware.
+    pub fn walk_blocked_notice(&self) -> Option<String> {
+        let e = self.walk_blocked.as_ref()?;
+        Some(format!(
+            "Reading effect definitions failed earlier on this firmware: {e}"
+        ))
     }
 
     /// The banner shown while the definition walk runs.
@@ -185,12 +196,14 @@ impl AppState {
                 };
                 self.last_error = None;
                 self.walk = None;
+                self.walk_blocked = None;
             }
             // The last grid stays on screen so the layout survives a cable pull.
             Event::Disconnected(why) => {
                 self.connection = ConnState::Disconnected(why);
                 self.tuner_closed(); // the worker dropped it
                 self.walk = None;
+                self.walk_blocked = None;
             }
             Event::Preset { number, name } => self.preset = Some((number, name)),
             Event::Grid { body, blocks } => {
@@ -211,7 +224,11 @@ impl AppState {
             Event::TunerHz(hz) => self.tuner_hz = Some(hz),
             Event::ParamAck { .. } => {}
             Event::Error(e) => self.last_error = Some(e),
-            Event::WalkProgress { index, count, .. } => self.walk = Some((index, count)),
+            Event::WalkProgress { index, count, .. } => {
+                self.walk = Some((index, count));
+                self.walk_blocked = None;
+            }
+            Event::WalkBlocked(e) => self.walk_blocked = Some(e),
             Event::CatalogReady { walked, .. } => {
                 // The shown blocks were decoded with the old catalog: a drag would map an old
                 // value through a new range. Read-only until the re-read's Grid lands.
@@ -432,6 +449,27 @@ mod tests {
             walked: true,
         });
         assert!(s.can_write());
+    }
+
+    #[test]
+    fn walk_blocked_until_a_retry_starts() {
+        let mut s = connected();
+        s.apply(Event::WalkBlocked("no reply at block 58 param 3".into()));
+        assert_eq!(
+            s.walk_blocked_notice().as_deref(),
+            Some(
+                "Reading effect definitions failed earlier on this firmware: no reply at block 58 param 3"
+            )
+        );
+        s.apply(Event::WalkProgress {
+            index: 0,
+            count: 166,
+            records: 0,
+        });
+        assert_eq!(s.walk_blocked_notice(), None);
+        s.apply(Event::WalkBlocked("x".into()));
+        s.apply(Event::Disconnected("gone".into()));
+        assert_eq!(s.walk_blocked_notice(), None);
     }
 
     #[test]
