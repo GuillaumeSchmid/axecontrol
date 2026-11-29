@@ -11,10 +11,18 @@ const DIAL: f32 = 46.0;
 const STEP: f64 = 1.0 / 160.0;
 const FINE: f64 = 10.0;
 const WIRE_MAX: f64 = 65534.0;
+/// Largest pointer travel honoured per frame; a bigger jump is a teleport, not a drag.
+const MAX_DY: f64 = 40.0;
 
 /// One drag step in normalised raw space (`n = raw / 65534`), so log tapers stay usable.
-/// `dy` is the pointer delta in pixels (up is negative). Returns the new display value.
-pub fn drag_value(row: &RangeRow, value: f64, dy: f64, fine: bool) -> f64 {
+/// `dy` is the pointer delta in pixels (up is negative), clamped to `MAX_DY`. On the
+/// press frame (`started`) the delta is the pointer's jump to the knob and is ignored
+/// (on hardware it once wrote Gain to max). Returns the new display value.
+pub fn drag_value(row: &RangeRow, value: f64, dy: f64, fine: bool, started: bool) -> f64 {
+    if started {
+        return value;
+    }
+    let dy = dy.clamp(-MAX_DY, MAX_DY);
     let n = f64::from(display_to_raw(row, value)) / WIRE_MAX;
     let n = (n - dy * STEP / if fine { FINE } else { 1.0 }).clamp(0.0, 1.0);
     raw_to_display(row, (n * WIRE_MAX).round() as u16) // n is clamped to 0..=1
@@ -45,7 +53,8 @@ pub fn knob(
                 let held = ui.data(|d| d.get_temp::<f64>(key));
                 *value = held.unwrap_or(*value);
                 let fine = ui.input(|i| i.modifiers.shift);
-                let nv = drag_value(row, *value, f64::from(r.drag_delta().y), fine);
+                let dy = f64::from(r.drag_delta().y);
+                let nv = drag_value(row, *value, dy, fine, r.drag_started());
                 if nv != *value {
                     *value = nv;
                     r.mark_changed();
@@ -131,18 +140,33 @@ mod tests {
     #[test]
     fn log_drag_near_minimum_is_fine_grained() {
         let r = row(400.0, 40000.0, "log");
-        let v = drag_value(&r, 400.0, -1.0, false);
+        let v = drag_value(&r, 400.0, -1.0, false, false);
         assert!(v > 400.0 && v - 400.0 < 0.01 * (40000.0 - 400.0), "{v}");
         // and the top end moves further per pixel, as a log scale should
-        let hi = drag_value(&r, 30000.0, -1.0, false) - 30000.0;
+        let hi = drag_value(&r, 30000.0, -1.0, false, false) - 30000.0;
         assert!(hi > v - 400.0);
     }
 
     #[test]
     fn drag_clamps_and_fine_is_smaller() {
         let r = row(0.0, 10.0, "linear");
-        assert_eq!(drag_value(&r, 10.0, -50.0, false), 10.0);
-        assert_eq!(drag_value(&r, 0.0, 50.0, false), 0.0);
-        assert!(drag_value(&r, 5.0, -1.0, true) < drag_value(&r, 5.0, -1.0, false));
+        assert_eq!(drag_value(&r, 10.0, -50.0, false, false), 10.0);
+        assert_eq!(drag_value(&r, 0.0, 50.0, false, false), 0.0);
+        assert!(drag_value(&r, 5.0, -1.0, true, false) < drag_value(&r, 5.0, -1.0, false, false));
+    }
+
+    #[test]
+    fn press_frame_jump_is_ignored() {
+        // Hardware B4: pointer teleported 54 px onto the knob and pressed in one frame.
+        let r = row(0.0, 10.0, "linear");
+        assert_eq!(drag_value(&r, 7.45, -54.0, false, true), 7.45);
+    }
+
+    #[test]
+    fn per_frame_delta_is_clamped() {
+        let r = row(0.0, 100.0, "linear");
+        let big = drag_value(&r, 0.0, -1000.0, false, false);
+        assert_eq!(big, drag_value(&r, 0.0, -40.0, false, false));
+        assert!(big < 30.0, "{big}"); // 40 px of 160 is a quarter turn
     }
 }
