@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Turn a live definition walk into a catalog overlay for that firmware.
+
+usage: overlay.py <defs-<fw>.json> <out overlay.json> <baseline label, e.g. 33.2>
+
+Per family (first walked instance, params 0..127 only), relative to the embedded 32.6 tables:
+  enums    pid -> device label list        (enum params whose labels changed, and new ones)
+  ranges   pid -> range row                (new params; changed float ranges except fixed
+                                            0..10 knobs, typecode 82; changed enum counts)
+  params   pid -> {name, unit}             (params the catalog does not know)
+  retired  [pid]                           (the device answers a typecode-0 placeholder)
+The app applies it at load (catalog::axe3); the untouched 32.6 tables stay the decode goldens' base.
+"""
+import json
+import math
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+defs_path, out_path, baseline = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+KNOB_TC = 82
+WALK_MAX_PID = 127
+
+base = json.loads((ROOT / "assets/axe3/block_param_model.json").read_text())["tables"]
+defs = json.loads(Path(defs_path).read_text())["blocks"]
+
+
+def close(a, b):
+    return math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-6)
+
+
+overlay = {"firmware_baseline": baseline, "source": Path(defs_path).name, "families": {}}
+done = set()
+for block in sorted(defs, key=int):
+    fam = defs[block]["family"]
+    if not fam or fam in done or fam not in base["ranges"]:
+        continue
+    done.add(fam)
+    ranges = base["ranges"][fam]
+    enums = base["enumOverrides"].get(fam, {})
+    known = {p["paramId"] for p in base["paramsByFamily"].get(fam, [])} | {int(k) for k in ranges}
+    o = {"enums": {}, "ranges": {}, "params": {}, "retired": []}
+    for p in defs[block]["params"]:
+        pid = p["pid"]
+        if pid > WALK_MAX_PID:
+            continue
+        row = ranges.get(str(pid))
+        if p["typecode"] == 0 and "labels" not in p:
+            if row is not None:
+                o["retired"].append(pid)
+            continue
+        if "labels" in p:
+            labels = p["labels"]
+            if enums.get(str(pid)) != labels:
+                o["enums"][str(pid)] = labels
+            if row is None or row.get("enumCount") not in (None, len(labels)):
+                o["ranges"][str(pid)] = {
+                    "displayMin": 0, "displayMax": len(labels) - 1, "typecode": p["typecode"],
+                    "kind": "enum", "enumCount": len(labels),
+                }
+        elif row is None:
+            o["ranges"][str(pid)] = {
+                "displayMin": p["min"], "displayMax": p["max"], "typecode": p["typecode"],
+                "kind": "float", "scale": 1,
+            }
+        elif p["typecode"] != KNOB_TC and "displayMin" in row:
+            if not (close(p["min"], row["displayMin"]) and close(p["max"], row["displayMax"])):
+                o["ranges"][str(pid)] = {**row, "displayMin": p["min"], "displayMax": p["max"]}
+        if pid not in known:
+            o["params"][str(pid)] = {"name": f"{fam}_P{pid}", "unit": p.get("unit") or ""}
+    o = {k: v for k, v in o.items() if v}
+    if o:
+        overlay["families"][fam] = o
+
+out_path.write_text(json.dumps(overlay, indent=1, sort_keys=True) + "\n")
+print({f: {k: len(v) for k, v in o.items()} for f, o in overlay["families"].items()})

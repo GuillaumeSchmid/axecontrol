@@ -1,0 +1,1110 @@
+{
+ "families": {
+  "CABINET": {
+   "enums": {
+    "0": [
+     "FACTORY 1",
+     "FACTORY 2",
+     "USER",
+     "USER 2",
+     "LEGACY",
+     "SCRATCHPAD"
+    ],
+    "1": [
+     "FACTORY 1",
+     "FACTORY 2",
+     "USER",
+     "USER 2",
+     "LEGACY",
+     "SCRATCHPAD"
+    ],
+    "2": [
+     "FACTORY 1",
+     "FACTORY 2",
+     "USER",
+     "USER 2",
+     "LEGACY",
+     "SCRATCHPAD",
+     "USER 3 (FR)"
+    ],
+    "3": [
+     "FACTORY 1",
+     "FACTORY 2",
+     "USER",
+     "USER 2",
+     "LEGACY",
+     "SCRATCHPAD",
+     "USER 3 (FR)"
+    ],
+    "85": [
+     "1x8 5F1 TWEED",
+     "1x8 PRINCETONE",
+     "1x10 BF PRINCETONE",
+     "1x10 METRO BLUES",
+     "1x10 SF PRINCETONE",
+     "1x12 AC20",
+     "1x12 BLACK MAGICK",
+     "1x12 CAR AMBLER",
+     "1x12 DELUXE TWEED",
+     "1x12 DELUXE VERB",
+     "1x12 DIV13 CJ11",
+     "1x12 G12T-100",
+     "1x12 HOT KITTY",
+     "1x12 JR BLUES",
+     "1x12 NUCLEAR TONE",
+     "1x12 SCHOLZ",
+     "1x12 TWEED 20112",
+     "1x12 VIBRATO LUX",
+     "1x15 HEART KEY",
+     "1x15 PORTABASS",
+     "1x15 VIBROVERB",
+     "2x10 HEART KEY",
+     "2x10 SUPER 6G4",
+     "2x12 5153 STEALTH",
+     "2x12 65 BASSGUY",
+     "2x12 CHIEFMAN",
+     "2x12 CLASS-A 30W",
+     "2x12 DOUBLE VERB",
+     "2x12 LEAD 80",
+     "2x12 TEXAS STAR",
+     "4x10 BASSGUY RI",
+     "4x12 1960TV",
+     "4x12 5153",
+     "4x12 5153 STEALTH",
+     "4x12 CITRUS",
+     "4x12 FRIEDMAN GB",
+     "4x12 FRIEDMAN V30",
+     "4x12 LERXST",
+     "4x12 RECTO SLANT",
+     "4x12 RECTO STRAIGHT",
+     "4x12 RUMBLE EV12L",
+     "4x12 RUMBLE EV12S",
+     "4x12 SOLO 100",
+     "4x12 USA MC90",
+     "8x10 SV BASS",
+     "1x12 BLANKENSHIP",
+     "1x12 BRIT JM T652 PRE-ROLA",
+     "1x12 CITRUS",
+     "1x12 CLASS-A 15W",
+     "1x12 SUHR ACE50",
+     "2x12 CITRUS JR CV30",
+     "2x12 CLASS-A 30W PRE-ROLA",
+     "2x12 MATCHBOX D-30 25W",
+     "2x12 MATCHBOX D-30 30W",
+     "4x12 1960B CREAMBACK",
+     "4x12 1960B T1221 PRE-ROLA",
+     "4x12 1960B T75",
+     "4x12 CITRUS 1970s"
+    ],
+    "86": [
+     "1x8 5F1 TWEED",
+     "1x8 PRINCETONE",
+     "1x10 BF PRINCETONE",
+     "1x10 METRO BLUES",
+     "1x10 SF PRINCETONE",
+     "1x12 AC20",
+     "1x12 BLACK MAGICK",
+     "1x12 CAR AMBLER",
+     "1x12 DELUXE TWEED",
+     "1x12 DELUXE VERB",
+     "1x12 DIV13 CJ11",
+     "1x12 G12T-100",
+     "1x12 HOT KITTY",
+     "1x12 JR BLUES",
+     "1x12 NUCLEAR TONE",
+     "1x12 SCHOLZ",
+     "1x12 TWEED 20112",
+     "1x12 VIBRATO LUX",
+     "1x15 HEART KEY",
+     "1x15 PORTABASS",
+     "1x15 VIBROVERB",
+     "2x10 HEART KEY",
+     "2x10 SUPER 6G4",
+     "2x12 5153 STEALTH",
+     "2x12 65 BASSGUY",
+     "2x12 CHIEFMAN",
+     "2x12 CLASS-A 30W",
+     "2x12 DOUBLE VERB",
+     "2x12 LEAD 80",
+     "2x12 TEXAS STAR",
+     "4x10 BASSGUY RI",
+     "4x12 1960TV",
+     "4x12 5153",
+     "4x12 5153 STEALTH",
+     "4x12 CITRUS",
+     "4x12 FRIEDMAN GB",
+     "4x12 FRIEDMAN V30",
+     "4x12 LERXST",
+     "4x12 RECTO SLANT",
+     "4x12 RECTO STRAIGHT",
+     "4x12 RUMBLE EV12L",
+     "4x12 RUMBLE EV12S",
+     "4x12 SOLO 100",
+     "4x12 USA MC90",
+     "8x10 SV BASS",
+     "1x12 BLANKENSHIP",
+     "1x12 BRIT JM T652 PRE-ROLA",
+     "1x12 CITRUS",
+     "1x12 CLASS-A 15W",
+     "1x12 SUHR ACE50",
+     "2x12 CITRUS JR CV30",
+     "2x12 CLASS-A 30W PRE-ROLA",
+     "2x12 MATCHBOX D-30 25W",
+     "2x12 MATCHBOX D-30 30W",
+     "4x12 1960B CREAMBACK",
+     "4x12 1960B T1221 PRE-ROLA",
+     "4x12 1960B T75",
+     "4x12 CITRUS 1970s"
+    ],
+    "87": [
+     "1x8 5F1 TWEED",
+     "1x8 PRINCETONE",
+     "1x10 BF PRINCETONE",
+     "1x10 METRO BLUES",
+     "1x10 SF PRINCETONE",
+     "1x12 AC20",
+     "1x12 BLACK MAGICK",
+     "1x12 CAR AMBLER",
+     "1x12 DELUXE TWEED",
+     "1x12 DELUXE VERB",
+     "1x12 DIV13 CJ11",
+     "1x12 G12T-100",
+     "1x12 HOT KITTY",
+     "1x12 JR BLUES",
+     "1x12 NUCLEAR TONE",
+     "1x12 SCHOLZ",
+     "1x12 TWEED 20112",
+     "1x12 VIBRATO LUX",
+     "1x15 HEART KEY",
+     "1x15 PORTABASS",
+     "1x15 VIBROVERB",
+     "2x10 HEART KEY",
+     "2x10 SUPER 6G4",
+     "2x12 5153 STEALTH",
+     "2x12 65 BASSGUY",
+     "2x12 CHIEFMAN",
+     "2x12 CLASS-A 30W",
+     "2x12 DOUBLE VERB",
+     "2x12 LEAD 80",
+     "2x12 TEXAS STAR",
+     "4x10 BASSGUY RI",
+     "4x12 1960TV",
+     "4x12 5153",
+     "4x12 5153 STEALTH",
+     "4x12 CITRUS",
+     "4x12 FRIEDMAN GB",
+     "4x12 FRIEDMAN V30",
+     "4x12 LERXST",
+     "4x12 RECTO SLANT",
+     "4x12 RECTO STRAIGHT",
+     "4x12 RUMBLE EV12L",
+     "4x12 RUMBLE EV12S",
+     "4x12 SOLO 100",
+     "4x12 USA MC90",
+     "8x10 SV BASS",
+     "1x12 BLANKENSHIP",
+     "1x12 BRIT JM T652 PRE-ROLA",
+     "1x12 CITRUS",
+     "1x12 CLASS-A 15W",
+     "1x12 SUHR ACE50",
+     "2x12 CITRUS JR CV30",
+     "2x12 CLASS-A 30W PRE-ROLA",
+     "2x12 MATCHBOX D-30 25W",
+     "2x12 MATCHBOX D-30 30W",
+     "4x12 1960B CREAMBACK",
+     "4x12 1960B T1221 PRE-ROLA",
+     "4x12 1960B T75",
+     "4x12 CITRUS 1970s"
+    ],
+    "88": [
+     "1x8 5F1 TWEED",
+     "1x8 PRINCETONE",
+     "1x10 BF PRINCETONE",
+     "1x10 METRO BLUES",
+     "1x10 SF PRINCETONE",
+     "1x12 AC20",
+     "1x12 BLACK MAGICK",
+     "1x12 CAR AMBLER",
+     "1x12 DELUXE TWEED",
+     "1x12 DELUXE VERB",
+     "1x12 DIV13 CJ11",
+     "1x12 G12T-100",
+     "1x12 HOT KITTY",
+     "1x12 JR BLUES",
+     "1x12 NUCLEAR TONE",
+     "1x12 SCHOLZ",
+     "1x12 TWEED 20112",
+     "1x12 VIBRATO LUX",
+     "1x15 HEART KEY",
+     "1x15 PORTABASS",
+     "1x15 VIBROVERB",
+     "2x10 HEART KEY",
+     "2x10 SUPER 6G4",
+     "2x12 5153 STEALTH",
+     "2x12 65 BASSGUY",
+     "2x12 CHIEFMAN",
+     "2x12 CLASS-A 30W",
+     "2x12 DOUBLE VERB",
+     "2x12 LEAD 80",
+     "2x12 TEXAS STAR",
+     "4x10 BASSGUY RI",
+     "4x12 1960TV",
+     "4x12 5153",
+     "4x12 5153 STEALTH",
+     "4x12 CITRUS",
+     "4x12 FRIEDMAN GB",
+     "4x12 FRIEDMAN V30",
+     "4x12 LERXST",
+     "4x12 RECTO SLANT",
+     "4x12 RECTO STRAIGHT",
+     "4x12 RUMBLE EV12L",
+     "4x12 RUMBLE EV12S",
+     "4x12 SOLO 100",
+     "4x12 USA MC90",
+     "8x10 SV BASS",
+     "1x12 BLANKENSHIP",
+     "1x12 BRIT JM T652 PRE-ROLA",
+     "1x12 CITRUS",
+     "1x12 CLASS-A 15W",
+     "1x12 SUHR ACE50",
+     "2x12 CITRUS JR CV30",
+     "2x12 CLASS-A 30W PRE-ROLA",
+     "2x12 MATCHBOX D-30 25W",
+     "2x12 MATCHBOX D-30 30W",
+     "4x12 1960B CREAMBACK",
+     "4x12 1960B T1221 PRE-ROLA",
+     "4x12 1960B T75",
+     "4x12 CITRUS 1970s"
+    ]
+   },
+   "ranges": {
+    "2": {
+     "displayMax": 6,
+     "displayMin": 0,
+     "enumCount": 7,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "3": {
+     "displayMax": 6,
+     "displayMin": 0,
+     "enumCount": 7,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "85": {
+     "displayMax": 57,
+     "displayMin": 0,
+     "enumCount": 58,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "86": {
+     "displayMax": 57,
+     "displayMin": 0,
+     "enumCount": 58,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "87": {
+     "displayMax": 57,
+     "displayMin": 0,
+     "enumCount": 58,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "88": {
+     "displayMax": 57,
+     "displayMin": 0,
+     "enumCount": 58,
+     "kind": "enum",
+     "typecode": 16
+    }
+   },
+   "retired": [
+    52,
+    60,
+    61
+   ]
+  },
+  "COMP": {
+   "retired": [
+    24,
+    25,
+    28,
+    29
+   ]
+  },
+  "CROSSOVER": {
+   "retired": [
+    10
+   ]
+  },
+  "DISTORT": {
+   "retired": [
+    7,
+    9,
+    84,
+    85,
+    117,
+    118,
+    119,
+    120,
+    121
+   ]
+  },
+  "FDBKRET": {
+   "enums": {
+    "4": [
+     "OFF",
+     "ON"
+    ],
+    "5": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   }
+  },
+  "FILTER": {
+   "enums": {
+    "0": [
+     "Null",
+     "Low-Pass",
+     "Band-Pass",
+     "High-Pass",
+     "Low-Shelf",
+     "High-Shelf",
+     "Peaking",
+     "Notch",
+     "Tilt EQ",
+     "Low-Shelf 2",
+     "High-Shelf 2",
+     "Peaking 2",
+     "Feedforward Comb",
+     "Feedback Comb",
+     "All-Pass",
+     "Envelope Filter",
+     "Auto-Wah",
+     "Touch-Wah",
+     "Ladder Filter",
+     "Touch-Ladder"
+    ],
+    "39": [
+     "2-POLE",
+     "4-POLE"
+    ],
+    "41": [
+     "Low-Pass",
+     "Band-Pass"
+    ]
+   },
+   "params": {
+    "37": {
+     "name": "FILTER_P37",
+     "unit": "%"
+    },
+    "38": {
+     "name": "FILTER_P38",
+     "unit": "%"
+    },
+    "39": {
+     "name": "FILTER_P39",
+     "unit": ""
+    },
+    "40": {
+     "name": "FILTER_P40",
+     "unit": "%"
+    },
+    "41": {
+     "name": "FILTER_P41",
+     "unit": ""
+    }
+   },
+   "ranges": {
+    "0": {
+     "displayMax": 19,
+     "displayMin": 0,
+     "enumCount": 20,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "37": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 1329
+    },
+    "38": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 1329
+    },
+    "39": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "enumCount": 2,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "40": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 1329
+    },
+    "41": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "enumCount": 2,
+     "kind": "enum",
+     "typecode": 16
+    }
+   },
+   "retired": [
+    33
+   ]
+  },
+  "FUZZ": {
+   "enums": {
+    "0": [
+     "Rat Distortion",
+     "PI Fuzz",
+     "Tube Drive 3-Knob",
+     "Super OD",
+     "Treble Boost",
+     "Mid Boost",
+     "T808 OD",
+     "Fat Rat",
+     "T808 Mod",
+     "Octave Distortion",
+     "Plus Distortion",
+     "Hard Fuzz",
+     "FET Boost",
+     "Tape Distortion",
+     "Full OD",
+     "Blues OD",
+     "Shred Distortion",
+     "M-Zone Distortion",
+     "Bender Fuzz",
+     "BB Pre",
+     "Master Fuzz",
+     "Face Fuzz",
+     "Bit Crusher",
+     "Eternal Love",
+     "Esoteric ACB",
+     "Esoteric RCB",
+     "Zen Master",
+     "Tube Drive 4-Knob",
+     "FAS LED-Drive",
+     "SDD Preamp",
+     "FET Preamp",
+     "Suhr Riot Ge (L)",
+     "Micro Boost",
+     "FAS Boost",
+     "Timothy Mid",
+     "Shimmer Drive",
+     "Blackglass 7K",
+     "Suhr Riot LED (R)",
+     "Timothy Up",
+     "Tone of Kings",
+     "Heartpedal 11",
+     "Jam Ray",
+     "Suhr Riot LED/Si (M)",
+     "OD 250",
+     "Timothy Down",
+     "TS9DX +",
+     "Box o' Crunch",
+     "OD 250 Gray",
+     "Horizon Precision Drive",
+     "Compulsion Distortion LP",
+     "Hoodoo Drive",
+     "Compulsion Distortion HP",
+     "TS9DX Hot",
+     "DS1 Distortion",
+     "DS1 Distortion Mod",
+     "MCMLXXXI Drive",
+     "Sonic Drive",
+     "Valve Screamer VS9",
+     "Maxoff 808",
+     "Klone Chiron",
+     "Esoteric Bass RCB",
+     "BB Pre AT",
+     "Griddle Cake",
+     "Bosom Boost",
+     "OD-One Overdrive",
+     "Nobelium OVD-1",
+     "Sunrise Splendor Hi-Cut",
+     "Gauss Drive",
+     "Sunrise Splendor",
+     "Integral Pre",
+     "PI Fuzz - Triangle",
+     "PI Fuzz - Ram's Head",
+     "Colortone Booster",
+     "Colortone OD",
+     "MOSFET Distortion",
+     "PI Fuzz - Russian",
+     "Super Fuzz",
+     "Tube Drive 5-Knob",
+     "77 Custom OD",
+     "Angry Chuck",
+     "Guardian Photon Speed",
+     "Paradigm Shifter",
+     "PI Fuzz - Bass",
+     "NoAmp Bass DI",
+     "NoAmp Bass Pre",
+     "Royal Bass DI",
+     "Swedish Metal"
+    ],
+    "32": [
+     "1N270A",
+     "1N34A",
+     "1N4148",
+     "1N914",
+     "1N916",
+     "FO215",
+     "1N4001",
+     "BAT41",
+     "1S1588",
+     "1SS133",
+     "MA150",
+     "RED LED",
+     "GREEN LED",
+     "BLUE LED",
+     "WHITE LED",
+     "FET",
+     "D9E",
+     "D18",
+     "1S1588T",
+     "1N5819",
+     "YELLOW LED",
+     "1S2473",
+     "FET+BAT41",
+     "BAT41+1N34A+FET",
+     "FET+1N34A"
+    ],
+    "34": [
+     "1N270A",
+     "1N34A",
+     "1N4148",
+     "1N914",
+     "1N916",
+     "FO215",
+     "1N4001",
+     "BAT41",
+     "1S1588",
+     "1SS133",
+     "MA150",
+     "RED LED",
+     "GREEN LED",
+     "BLUE LED",
+     "WHITE LED",
+     "FET",
+     "D9E",
+     "D18",
+     "1S1588T",
+     "1N5819",
+     "YELLOW LED",
+     "1S2473",
+     "FET+BAT41",
+     "BAT41+1N34A+FET",
+     "FET+1N34A"
+    ]
+   },
+   "ranges": {
+    "32": {
+     "displayMax": 24,
+     "displayMin": 0,
+     "enumCount": 25,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "34": {
+     "displayMax": 24,
+     "displayMin": 0,
+     "enumCount": 25,
+     "kind": "enum",
+     "typecode": 16
+    }
+   }
+  },
+  "GATE": {
+   "enums": {
+    "12": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   },
+   "retired": [
+    8,
+    13
+   ]
+  },
+  "GEQ": {
+   "retired": [
+    10,
+    14,
+    17
+   ]
+  },
+  "GLOBAL": {
+   "enums": {
+    "37": [
+     "STANDARD",
+     "ULTRA-RES"
+    ]
+   },
+   "params": {
+    "0": {
+     "name": "GLOBAL_P0",
+     "unit": ""
+    },
+    "101": {
+     "name": "GLOBAL_P101",
+     "unit": ""
+    },
+    "65": {
+     "name": "GLOBAL_P65",
+     "unit": "%"
+    },
+    "74": {
+     "name": "GLOBAL_P74",
+     "unit": ""
+    },
+    "75": {
+     "name": "GLOBAL_P75",
+     "unit": ""
+    },
+    "76": {
+     "name": "GLOBAL_P76",
+     "unit": ""
+    },
+    "77": {
+     "name": "GLOBAL_P77",
+     "unit": ""
+    },
+    "78": {
+     "name": "GLOBAL_P78",
+     "unit": ""
+    },
+    "79": {
+     "name": "GLOBAL_P79",
+     "unit": ""
+    },
+    "98": {
+     "name": "GLOBAL_P98",
+     "unit": ""
+    }
+   },
+   "ranges": {
+    "0": {
+     "displayMax": 250,
+     "displayMin": 24,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 16
+    },
+    "101": {
+     "displayMax": 511,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 16
+    },
+    "65": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 1329
+    },
+    "74": {
+     "displayMax": 2,
+     "displayMin": 0,
+     "enumCount": 3,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "75": {
+     "displayMax": 2,
+     "displayMin": 0,
+     "enumCount": 3,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "76": {
+     "displayMax": 0.30000001192092896,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 48
+    },
+    "77": {
+     "displayMax": 0.30000001192092896,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 48
+    },
+    "78": {
+     "displayMax": 1,
+     "displayMin": 0.699999988079071,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 48
+    },
+    "79": {
+     "displayMax": 1,
+     "displayMin": 0.699999988079071,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 48
+    },
+    "96": {
+     "displayMax": 31,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 16
+    },
+    "98": {
+     "displayMax": 127,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 16
+    }
+   }
+  },
+  "INPUT": {
+   "retired": [
+    8
+   ]
+  },
+  "LOOPER": {
+   "enums": {
+    "4": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   },
+   "ranges": {
+    "23": {
+     "displayMax": 229.37600708007812,
+     "displayMin": 0.10000000149011612,
+     "kind": "float",
+     "scale": 1,
+     "step": 0.1,
+     "typecode": 817
+    }
+   },
+   "retired": [
+    22
+   ]
+  },
+  "MOD": {
+   "ranges": {
+    "8": {
+     "defaultRaw": 0,
+     "displayMax": 209,
+     "displayMin": 0,
+     "kind": "float",
+     "scale": 1,
+     "step": 0,
+     "typecode": 16
+    }
+   },
+   "retired": [
+    1,
+    2,
+    9,
+    18,
+    19
+   ]
+  },
+  "MULTICOMP": {
+   "enums": {
+    "27": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   },
+   "retired": [
+    28,
+    29,
+    30,
+    31,
+    32
+   ]
+  },
+  "MULTIPLEXER": {
+   "enums": {
+    "5": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   }
+  },
+  "OUTPUT": {
+   "retired": [
+    14,
+    16,
+    17
+   ]
+  },
+  "PHASER": {
+   "enums": {
+    "0": [
+     "Digital Mono",
+     "Digital Stereo",
+     "Script 45",
+     "Script 90",
+     "Block 90",
+     "Classic Vibe",
+     "Stereo 8-Stage",
+     "Barber Pole",
+     "Stripe 90",
+     "Naughty Rock",
+     "FAS Vibe",
+     "Treadle Phaser",
+     "Virtuoso Phaser",
+     "Borg Phaser",
+     "Ultra-Super-Mega Phaser",
+     "Mutated Twin-Phaser",
+     "Modern Vibe",
+     "FAS Vibe II"
+    ]
+   },
+   "params": {
+    "35": {
+     "name": "PHASER_P35",
+     "unit": ""
+    }
+   },
+   "ranges": {
+    "0": {
+     "displayMax": 17,
+     "displayMin": 0,
+     "enumCount": 18,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "35": {
+     "displayMax": 680,
+     "displayMin": 68,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 64
+    }
+   }
+  },
+  "PITCH": {
+   "enums": {
+    "114": [
+     "OFF",
+     "ON"
+    ]
+   },
+   "params": {
+    "114": {
+     "name": "PITCH_P114",
+     "unit": ""
+    },
+    "115": {
+     "name": "PITCH_P115",
+     "unit": ""
+    }
+   },
+   "ranges": {
+    "114": {
+     "displayMax": 1,
+     "displayMin": 0,
+     "enumCount": 2,
+     "kind": "enum",
+     "typecode": 16
+    },
+    "115": {
+     "displayMax": 12,
+     "displayMin": -12,
+     "kind": "float",
+     "scale": 1,
+     "typecode": 49
+    }
+   },
+   "retired": [
+    37
+   ]
+  },
+  "PLEX": {
+   "enums": {
+    "4": [],
+    "5": [],
+    "6": [],
+    "7": [],
+    "77": [
+     "OFF",
+     "ON"
+    ],
+    "78": [
+     "ENGAGED",
+     "BYPASSED"
+    ],
+    "8": [],
+    "9": [],
+    "95": [
+     "OFF",
+     "ON"
+    ]
+   },
+   "retired": [
+    89
+   ]
+  },
+  "RESONATOR": {
+   "enums": {
+    "37": [
+     "OFF",
+     "ON"
+    ],
+    "38": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   }
+  },
+  "REVERB": {
+   "enums": {
+    "0": [
+     "Room: Small Room",
+     "Room: Medium Room",
+     "Room: Large Room",
+     "Hall: Small Hall",
+     "Hall: Medium Hall",
+     "Hall: Large Hall",
+     "Chamber: Small Chamber",
+     "Chamber: Medium Chamber",
+     "Chamber: Large Chamber",
+     "Plate: Small Plate",
+     "Plate: Medium Plate",
+     "Plate: Large Plate",
+     "Hall: St. George's Church",
+     "Hall: St. Albans Cathedral",
+     "Hall: York Minster Cathedral",
+     "Spring: Small Spring",
+     "Spring: Medium Spring",
+     "Spring: Large Spring",
+     "Huge: Cavern",
+     "Huge: Stone Quarry",
+     "Room: Studio",
+     "Room: Ambience",
+     "Hall: Concert Hall",
+     "Hall: Large Deep Hall",
+     "Room: Recording Studio C",
+     "Hall: North Church",
+     "Hall: South Church",
+     "Plate: London Plate",
+     "Plate: Sun Plate",
+     "Room: Huge Room",
+     "Room: Drum Room",
+     "Room: Hallway",
+     "Hall: Tunnel",
+     "Chamber: Deep Chamber",
+     "Room: Large Wooden Room",
+     "Huge: Gymnasium",
+     "Hall: Asylum",
+     "Huge: Deep Space",
+     "Room: Recording Studio A",
+     "Room: Large Tiled Room",
+     "Plate: Vocal Plate",
+     "Hall: Wide Hall",
+     "Hall: Mechanic's Hall",
+     "Hall: Chorus Hall",
+     "Huge: Ice Castle",
+     "Hall: Music Hall",
+     "Hall: Symphony Hall",
+     "Cloud: Cirrocumulus",
+     "Cloud: Cumulonimbus",
+     "Cloud: Nimbostratus",
+     "Cloud: Stratocumulus",
+     "Spring: Deluxe Spring",
+     "Hall: Opera House",
+     "Hall: Colosseum",
+     "SFX: Sagittarius",
+     "SFX: Gemini",
+     "SFX: Capricorn",
+     "SFX: Aquarius",
+     "SFX: Andromeda",
+     "SFX: Pegasus",
+     "SFX: Centaurus",
+     "SFX: Ursa Major",
+     "SFX: Pleiades",
+     "Echo: Echo Plate",
+     "Echo: Echo Hall",
+     "Echo: Echo Room",
+     "Spring: Tube Spring",
+     "Spring: Studio Spring",
+     "Spring: Vibra-King",
+     "Spring: British Spring",
+     "Echo: Fields of Pyrite",
+     "Plate: Gold Plate",
+     "Echo: Echo Pitch Plate",
+     "Hall: Marble Hall",
+     "Huge: Mausoleum",
+     "Hall: Nashville Church",
+     "Huge: Warehouse",
+     "Spring: Lush Spring",
+     "Spring: Vibra-King Custom"
+    ]
+   }
+  },
+  "RINGMOD": {
+   "enums": {
+    "8": [
+     "OFF",
+     "ON"
+    ],
+    "9": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   }
+  },
+  "SYNTH": {
+   "retired": [
+    22
+   ]
+  },
+  "TENTAP": {
+   "enums": {
+    "44": [
+     "OFF",
+     "ON"
+    ],
+    "45": [
+     "ENGAGED",
+     "BYPASSED"
+    ]
+   },
+   "retired": [
+    2,
+    38
+   ]
+  },
+  "TREMOLO": {
+   "retired": [
+    6,
+    10
+   ]
+  },
+  "VOLUME": {
+   "retired": [
+    14
+   ]
+  }
+ },
+ "firmware_baseline": "33.2",
+ "source": "defs-33.02.json"
+}

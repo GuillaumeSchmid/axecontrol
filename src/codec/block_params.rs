@@ -275,7 +275,7 @@ mod tests {
     fn decoded() -> Vec<DecodedBlock> {
         let d = preset::parse_preset_dump(SYX, 0x10).unwrap();
         let raw = preset::decode_raw_patch(&d.chunks).unwrap();
-        let cat = catalog::axe3();
+        let cat = catalog::axe3_base();
         let b = decode_body(&raw.body, cat).unwrap();
         let placed = b
             .grid
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn taper_round_trip_gift_of_tone_params() {
-        let cat = catalog::axe3();
+        let cat = catalog::axe3_base();
         let (mut n, mut worst) = (0, 0i32);
         for b in decoded() {
             for p in &b.params {
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn hostile_bodies_do_not_panic() {
-        let cat = catalog::axe3();
+        let cat = catalog::axe3_base();
         let placed: BTreeSet<u16> = (0..300).collect();
         for body in [&[][..], &[0u8; 7], &[0u8; 6000], &[0xffu8; 9000]] {
             read_block_params(body, &placed, cat);

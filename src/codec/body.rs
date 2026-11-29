@@ -335,7 +335,7 @@ mod tests {
     fn decoded() -> PresetBody {
         let d = preset::parse_preset_dump(SYX, 0x10).unwrap();
         let raw = preset::decode_raw_patch(&d.chunks).unwrap();
-        decode_body(&raw.body, catalog::axe3()).unwrap()
+        decode_body(&raw.body, catalog::axe3_base()).unwrap()
     }
 
     #[test]
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn hostile_bodies_do_not_panic() {
-        let cat = catalog::axe3();
+        let cat = catalog::axe3_base();
         assert!(decode_body(&[], cat).is_err());
         for fill in [0u8, 0xff, 25, 1] {
             for len in [0x104usize, 0x300, 0x1c4, 0x254, 0x400, 9000] {

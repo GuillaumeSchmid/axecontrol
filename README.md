@@ -33,8 +33,10 @@ Upstream's verified device is the FM3; upstream Axe-Fx III support is beta.
   unreadable file is kept).
 - **The capture watch list sees the app's own writes** (the unit answers each
   param SET). Calibrating from knobs turned on the unit itself is untested.
-- **Firmware:** the parameter catalog baseline is 32.6; the app was tested on 33.01;
-  the owner's unit now runs 33.02.
+- **Firmware:** upstream's parameter catalog is from 32.6. The app applies an overlay
+  read from the owner's unit on 33.02 (new Filter/Phaser/Pitch params and types, DynaCab
+  58 cabs, renamed reverb types, retired placeholder params), so its baseline is 33.2.
+  Params above id 127 are still the 32.6 data. The app was tested on 33.01.
 - Non-amp blocks decode channel A only: when a scene uses another channel, that
   block's params are shown read-only.
 
@@ -74,4 +76,17 @@ To regenerate the embedded catalog and golden decodes:
 
 ```sh
 cd upstream/forgefx-midi && npx tsx ../../tools/export-catalog/export.ts
+```
+
+To update the catalog for another firmware, read the definitions from the unit
+(read-only queries; quit any other MIDI client, and note a power cycle may be needed
+in the rare case the unit stops answering), then rebuild the overlay:
+
+```sh
+cd upstream/forgefx-midi
+npx tsx ../../tools/live-walk/walk.ts /dev/snd/midiC1D0 /tmp/walk 0 160
+npx tsx ../../tools/live-walk/walk.ts /dev/snd/midiC1D0 /tmp/walk-hi 162,166,178,182,186,191
+cd ../..
+python3 tools/live-walk/correlate.py 33.02 assets/axe3/live /tmp/walk/records.json /tmp/walk-hi/records.json
+python3 tools/live-walk/overlay.py assets/axe3/live/defs-33.02.json assets/axe3/live/overlay-33.02.json 33.2
 ```
