@@ -463,6 +463,20 @@ mod tests {
     }
 
     #[test]
+    fn identify_falls_back_when_unit_answers_fn_0x64() {
+        // Real Axe-Fx III (fw 33.01): the broadcast reply is fn 0x64, not 0x00.
+        let reply = vec![0xf0, 0x00, 0x01, 0x74, 0x10, 0x64, 0x00, 0x00, 0x71, 0xf7];
+        let fake = FakeLink::scripted(vec![
+            (sysex::build_identify_broadcast(), vec![reply]),
+            (
+                sysex::build_firmware_query(0x10),
+                vec![sysex::build(0x10, 0x08, &[33, 1])],
+            ),
+        ]);
+        assert_eq!(driver(&fake).identify().unwrap(), (0x10, (33, 1)));
+    }
+
+    #[test]
     fn identify_skips_unrelated_broadcast() {
         let fake = FakeLink::scripted(vec![
             (
@@ -726,7 +740,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs tests/fixtures/axe3/live-editbuffer.syx from `cargo run --example probe`"]
     fn live_fixture_decodes() {
         let live = std::fs::read("tests/fixtures/axe3/live-editbuffer.syx").unwrap();
         let d = preset::parse_preset_dump(&live, axe3::MODEL).unwrap();
@@ -734,5 +747,8 @@ mod tests {
         assert!(raw.crc_valid && !raw.empty);
         let (body, _) = golden(&live);
         assert!(body.grid.iter().any(|c| !c.is_shunt && c.effect_id > 0));
+        assert_eq!(preset::preset_name(&d), "Petrucci Rig");
+        let amp = body.blocks.iter().find(|b| b.effect_id == 58).unwrap();
+        assert_eq!(amp.type_name.as_deref(), Some("USA MK IIC+ Deep Bright"));
     }
 }
