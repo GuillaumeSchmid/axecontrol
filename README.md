@@ -13,18 +13,30 @@ attributions and the bundled forgefx-midi NOTICE are in [NOTICE](NOTICE).
 
 ## Hardware status
 
-Upstream's verified device is the FM3. Upstream Axe-Fx III support is beta. This
-port has **not yet been tested on hardware**; the first hardware session is
-pending. Until then everything is verified only against a recorded preset
-(`tests/fixtures/axe3/gift-of-tone.syx`) and a fake unit.
+Upstream's verified device is the FM3; upstream Axe-Fx III support is beta.
 
-Firmware: the parameter catalog baseline is 32.6; the owner's unit runs 33.01.
-Params whose IDs may have shifted are read-only until you confirm them in the
-SysEx capture panel; confirmations are stored in
-`$XDG_CONFIG_HOME/axecontrol/axe3-calibration.json` (default
-`~/.config/axecontrol/axe3-calibration.json`). An unparsable file is moved to
-`axe3-calibration.json.bad`, replacing any earlier one (only the most recent
-unreadable file is kept).
+- **Tested on the owner's Axe-Fx III (fw 33.01).** Checks 0-5 passed: launch and
+  grid, block bypass, amp channel, scene, tempo and tap, tuner. The knob check
+  found a bug (a pointer jump on the press frame was read as a drag and wrote Gain
+  to max); it is fixed, and the per-frame drag is now clamped.
+- **The unit sends no state broadcast after a host write**, so nothing confirms an
+  edit by itself. The app re-reads the preset after bypass, channel and type
+  writes, and once a run of param writes (a knob drag) ends. It also polls the
+  current preset every second and re-reads when it changes on the unit.
+- **Writability is per effect family.** 41 of 47 families are writable, based on
+  upstream's verified effect-id bindings. Individual param IDs inside a family are
+  not hardware-verified. Other families are read-only until you mark a param
+  verified in the SysEx capture panel; confirmations are stored in
+  `$XDG_CONFIG_HOME/axecontrol/axe3-calibration.json` (default
+  `~/.config/axecontrol/axe3-calibration.json`). An unparsable file is moved to
+  `axe3-calibration.json.bad`, replacing any earlier one (only the most recent
+  unreadable file is kept).
+- **The capture watch list sees the app's own writes** (the unit answers each
+  param SET). Calibrating from knobs turned on the unit itself is untested.
+- **Firmware:** the parameter catalog baseline is 32.6; the app was tested on 33.01;
+  the owner's unit now runs 33.02.
+- Non-amp blocks decode channel A only: when a scene uses another channel, that
+  block's params are shown read-only.
 
 ## Build and run
 
@@ -32,6 +44,7 @@ unreadable file is kept).
 cargo run                         # connects to the first Fractal MIDI port
 cargo run --features devtools     # adds the eguidev automation surface
 AXECONTROL_FAKE=tests/fixtures/axe3/gift-of-tone.syx cargo run   # no hardware
+cargo run --example probe [out.syx]  # read-only hardware check; default out: target/probe-capture.syx
 cargo test
 cargo clippy --all-targets --features devtools -- -D warnings
 ```
