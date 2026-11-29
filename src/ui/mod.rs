@@ -15,7 +15,8 @@ use crate::device::worker::{self, Command, Event, MakeLink};
 use eguidev::{DevMcp, DevUiExt};
 use state::{AppState, ConnState};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 pub struct AxeApp {
     devmcp: DevMcp,
@@ -71,6 +72,17 @@ impl AxeApp {
 }
 
 impl eframe::App for AxeApp {
+    /// Hang up so the worker closes an open tuner page; wait for it briefly (best effort).
+    fn on_exit(&mut self) {
+        self.tx = mpsc::channel().0; // the worker exits once its command sender is gone
+        let end = Instant::now() + Duration::from_secs(1);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if let Err(RecvTimeoutError::Disconnected) = self.rx.recv_timeout(left) {
+                break; // the worker thread has ended
+            }
+        }
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
@@ -79,13 +91,16 @@ impl eframe::App for AxeApp {
         while let Ok(ev) = self.rx.try_recv() {
             self.state.apply(ev);
         }
-        eguidev::frame_scope(&self.devmcp, ui, "root", |ui| {
+        let devmcp = self.devmcp.clone();
+        eguidev::frame_scope(&devmcp, ui, "root", |ui| {
             // Bottom panel so an error can never be clipped by the scrolling block panel.
             if let Some(e) = &self.state.last_error {
                 egui::Panel::bottom("status_bar").show(ui, |ui| {
                     ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
                 });
             }
+            // Side panels first; everything else goes in the central panel, which takes
+            // only the remaining rect and clips to it, so nothing draws or reacts under them.
             capture::show(
                 ui,
                 &mut self.state,
@@ -94,33 +109,44 @@ impl eframe::App for AxeApp {
                 catalog::axe3(),
                 &self.tx,
             );
-            if topbar::show(ui, &mut self.state, &mut self.name_buf, &self.tx) {
-                self.state.connection = ConnState::Connecting;
-            }
-            ui.separator();
-            transport::show(ui, &mut self.state, &mut self.transport, &self.tx);
-            ui.separator();
-            if let Some(eid) = grid::show(ui, &self.state) {
-                self.state.selected = Some(eid);
-            }
-            ui.horizontal(|ui| {
-                ui.dev_toggle_value("capture.toggle", &mut self.capture.open, "Capture");
-                ui.dev_label(
-                    "status.selected",
-                    match self.state.selected {
-                        Some(eid) => format!("selected eid {eid}"),
-                        None => "nothing selected".into(),
-                    },
-                );
-            });
-            ui.separator();
-            block::show(
-                ui,
-                &mut self.state,
-                catalog::axe3(),
-                &self.calibration,
-                &self.tx,
+            egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+        });
+    }
+}
+
+impl AxeApp {
+    fn central(&mut self, ui: &mut egui::Ui) {
+        if topbar::show(ui, &mut self.state, &mut self.name_buf, &self.tx) {
+            self.state.connection = ConnState::Connecting;
+        }
+        ui.separator();
+        transport::show(ui, &mut self.state, &mut self.transport, &self.tx);
+        ui.separator();
+        // The grid has a minimum cell width; scroll rather than overflow a narrow window.
+        let picked = egui::ScrollArea::horizontal()
+            .id_salt("grid_scroll")
+            .show(ui, |ui| grid::show(ui, &self.state))
+            .inner;
+        if let Some(eid) = picked {
+            self.state.selected = Some(eid);
+        }
+        ui.horizontal(|ui| {
+            ui.dev_toggle_value("capture.toggle", &mut self.capture.open, "Capture");
+            ui.dev_label(
+                "status.selected",
+                match self.state.selected {
+                    Some(eid) => format!("selected eid {eid}"),
+                    None => "nothing selected".into(),
+                },
             );
         });
+        ui.separator();
+        block::show(
+            ui,
+            &mut self.state,
+            catalog::axe3(),
+            &self.calibration,
+            &self.tx,
+        );
     }
 }
