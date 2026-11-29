@@ -30,6 +30,20 @@ pub(super) fn name_edit_outcome(
         .map(|_| NameEdit::Commit)
 }
 
+/// The raw per-frame inputs of the preset-name field to its outcome; Enter and Escape
+/// only count while the field has (or just lost) focus.
+fn name_field_outcome(
+    lost_focus: bool,
+    has_focus: bool,
+    escape: bool,
+    enter: bool,
+    buf: &str,
+    name: &str,
+) -> Option<NameEdit> {
+    let focused = has_focus || lost_focus;
+    name_edit_outcome(lost_focus, enter && focused, escape && focused, buf != name)
+}
+
 fn prev_preset(n: u16) -> u16 {
     (n + PRESET_COUNT - 1) % PRESET_COUNT
 }
@@ -94,19 +108,13 @@ pub fn show(
                     i.key_pressed(egui::Key::Escape),
                 )
             });
-            let focused = r.has_focus() || r.lost_focus();
-            match name_edit_outcome(
-                r.lost_focus(),
-                enter && focused,
-                escape && focused,
-                name_buf != name,
-            ) {
+            match name_field_outcome(r.lost_focus(), r.has_focus(), escape, enter, name_buf, name) {
                 Some(NameEdit::Commit) => {
                     let _ = tx.send(Command::SetPresetName(name_buf.clone()));
                     committed = Some(name_buf.clone());
                 }
                 Some(NameEdit::Cancel) => name_buf.clone_from(name),
-                None if !focused => name_buf.clone_from(name),
+                None if !(r.has_focus() || r.lost_focus()) => name_buf.clone_from(name),
                 None => {}
             }
         }
@@ -121,6 +129,14 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_field_escape_with_lost_focus_and_edit_cancels() {
+        assert_eq!(
+            name_field_outcome(true, false, true, false, "Foo!", "Foo"),
+            Some(NameEdit::Cancel)
+        );
+    }
 
     #[test]
     fn escape_cancels() {

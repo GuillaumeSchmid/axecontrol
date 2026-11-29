@@ -1,6 +1,8 @@
 --!strict
 -- Escape in the preset-name field discards the edit. Each step must prove itself.
--- (egui itself reverts the TextEdit buffer on Escape, so this checks the visible behaviour.)
+-- Limitation: this guards only the user-visible restore; it cannot tell the app's Escape
+-- handling from other causes (disabling it left this script passing). The decision is
+-- unit-tested in src/ui/topbar.rs.
 local ORIG = "Devs Gift Of Tone"
 
 -- An idle app can miss a capture window; retry the wait instead of failing on that.
