@@ -69,7 +69,6 @@ pub fn pack_septets(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)] // test oracle for the pack direction
 /// `None` unless `raw_len <= 7` and `wire` is exactly `raw_len + 1` septets.
 pub fn unpack_septets(wire: &[u8], raw_len: usize) -> Option<Vec<u8>> {
     if raw_len > 7 || wire.len() != raw_len + 1 {
@@ -94,7 +93,6 @@ pub fn pack_septets_chunked(raw: &[u8]) -> Vec<u8> {
     raw.chunks(7).flat_map(pack_septets).collect()
 }
 
-#[cfg(test)] // test oracle for the pack direction
 /// `None` unless `wire` is exactly the packed length for `raw_len` bytes.
 pub fn unpack_septets_chunked(wire: &[u8], raw_len: usize) -> Option<Vec<u8>> {
     if raw_len.checked_add(raw_len.div_ceil(7))? != wire.len() {

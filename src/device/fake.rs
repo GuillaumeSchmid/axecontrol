@@ -76,7 +76,7 @@ impl FakeLink {
     }
 }
 
-fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &str) -> Vec<Vec<u8>> {
+fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String) -> Vec<Vec<u8>> {
     let Some(f) = sysex::parse(frame) else {
         return vec![];
     };
@@ -88,6 +88,12 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &str) -> Vec<Vec<u8>> {
             let mut p = vec![0, 0];
             p.extend(name.bytes().chain(std::iter::repeat(0x20)).take(32));
             reply(axe3::FN_QUERY_PATCH_NAME, &p)
+        }
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, p) => {
+            if let Some(n) = axe3::parse_set_preset_name(p) {
+                *name = n; // a rename sticks; the dump keeps the old name
+            }
+            vec![]
         }
         (axe3::MODEL, axe3::FN_SET_GET_SCENE, [axe3::QUERY_SENTINEL, ..]) => {
             reply(axe3::FN_SET_GET_SCENE, &[0])
@@ -122,5 +128,19 @@ impl Link for FakeLink {
             std::thread::sleep(timeout); // silence, in real time
         }
         Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_rename_sticks_in_name_query() {
+        let mut fake = FakeLink::from_preset_file("tests/fixtures/axe3/gift-of-tone.syx").unwrap();
+        fake.send(&axe3::build_set_preset_name("X")).unwrap();
+        fake.send(&axe3::build_query_patch_name()).unwrap();
+        let reply = fake.recv(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(axe3::parse_patch_name(&reply), Some((0, "X".into())));
     }
 }

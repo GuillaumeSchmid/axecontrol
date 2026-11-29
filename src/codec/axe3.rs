@@ -112,6 +112,16 @@ pub fn build_set_preset_name(name: &str) -> Vec<u8> {
     name_frame(SUB_ACTION_SET_PRESET_NAME, 0, name)
 }
 
+/// Name carried by a `build_set_preset_name` payload (sub byte onward); used by the fake unit.
+pub fn parse_set_preset_name(payload: &[u8]) -> Option<String> {
+    let rest = match payload {
+        [SUB_ACTION_SET_PRESET_NAME, rest @ ..] => rest.get(14..)?,
+        _ => return None,
+    };
+    let raw = sysex::unpack_septets_chunked(rest, NAME_FIELD_BYTES)?;
+    Some(decode_name(&raw))
+}
+
 // ---- patch ----
 
 /// Query the current preset's number and name.
