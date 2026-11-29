@@ -4,7 +4,7 @@ use crate::codec::block_params::DecodedBlock;
 use crate::codec::body::PresetBody;
 use crate::device::link::Dir;
 use crate::device::worker::Event;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
 const FRAME_CAP: usize = 5000;
@@ -28,6 +28,10 @@ pub struct AppState {
     pub scene: u8,
     pub tempo: u16,
     pub tuner_hz: Option<f32>,
+    /// The tuner window is open (and the unit's tuner page asked for).
+    pub tuner_on: bool,
+    /// Blocks whose params are stale until the next `Event::Grid` (a type change was sent).
+    pub stale: BTreeSet<u16>,
     /// Selected block's effect id.
     pub selected: Option<u16>,
     pub frames: VecDeque<(Dir, Instant, Vec<u8>)>,
@@ -46,6 +50,8 @@ impl Default for AppState {
             scene: 0,
             tempo: 0,
             tuner_hz: None,
+            tuner_on: false,
+            stale: BTreeSet::new(),
             selected: None,
             frames: VecDeque::new(),
             last_error: None,
@@ -55,6 +61,27 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Writes are only sent, and echoed locally, while connected.
+    pub fn is_connected(&self) -> bool {
+        matches!(self.connection, ConnState::Connected { .. })
+    }
+
+    /// A type change was sent: the block's params mean nothing until the re-read.
+    pub fn type_sent(&mut self, eid: u16) {
+        self.stale.insert(eid);
+    }
+
+    /// A preset switch was sent: every decoded block belongs to the old preset.
+    pub fn preset_switch_sent(&mut self) {
+        self.blocks.clear();
+    }
+
+    /// The tuner window closed: forget the last reading.
+    pub fn tuner_closed(&mut self) {
+        self.tuner_on = false;
+        self.tuner_hz = None;
+    }
+
     /// Optimistic local echo of a param write, so the knob does not snap back before a re-read.
     pub fn set_param_local(
         &mut self,
@@ -64,6 +91,9 @@ impl AppState {
         raw: u16,
         value: Option<f64>,
     ) {
+        if !self.is_connected() {
+            return; // nothing was sent
+        }
         if let Some(p) = self
             .blocks
             .iter_mut()
@@ -84,6 +114,9 @@ impl AppState {
     }
 
     pub fn set_bypass_local(&mut self, eid: u16, bypassed: bool) {
+        if !self.is_connected() {
+            return;
+        }
         let scene = usize::from(self.scene);
         if let Some(v) = self.scene_field(eid, |b| &mut b.scene_bypass, scene) {
             *v = bypassed;
@@ -91,6 +124,9 @@ impl AppState {
     }
 
     pub fn set_channel_local(&mut self, eid: u16, ch: u8) {
+        if !self.is_connected() {
+            return;
+        }
         let scene = usize::from(self.scene);
         if let Some(v) = self.scene_field(eid, |b| &mut b.scene_channels, scene) {
             *v = (b'A' + ch) as char;
@@ -129,7 +165,7 @@ impl AppState {
             // The last grid stays on screen so the layout survives a cable pull.
             Event::Disconnected(why) => {
                 self.connection = ConnState::Disconnected(why);
-                self.tuner_hz = None;
+                self.tuner_closed(); // the worker dropped it
             }
             Event::Preset { number, name } => self.preset = Some((number, name)),
             Event::Grid { body, blocks } => {
@@ -143,6 +179,7 @@ impl AppState {
                     .collect();
                 self.body = Some(body);
                 self.blocks = blocks;
+                self.stale.clear();
             }
             Event::Scene(s) => self.scene = s,
             Event::Tempo(t) => self.tempo = t,
@@ -198,9 +235,17 @@ mod tests {
         assert!(s.body.is_some());
     }
 
-    #[test]
-    fn local_echo_updates_bypass_and_channel_for_current_scene() {
+    fn connected() -> AppState {
         let mut s = AppState::default();
+        s.apply(Event::Connected {
+            port: "p".into(),
+            model: 0x10,
+            firmware: (33, 1),
+        });
+        s
+    }
+
+    fn amp_body() -> PresetBody {
         let mut b = body();
         b.blocks.push(crate::codec::body::Block {
             block: "Amp".into(),
@@ -210,7 +255,48 @@ mod tests {
             scene_channels: vec!['A'; 8],
             scene_bypass: vec![false; 8],
         });
-        s.body = Some(b);
+        b
+    }
+
+    #[test]
+    fn no_local_echo_while_disconnected() {
+        let mut s = AppState {
+            body: Some(amp_body()),
+            ..Default::default()
+        };
+        s.set_bypass_local(58, true);
+        s.set_channel_local(58, 3);
+        let b = &s.body.as_ref().unwrap().blocks[0];
+        assert!(!b.scene_bypass[0]);
+        assert_eq!(b.scene_channels[0], 'A');
+    }
+
+    #[test]
+    fn type_change_is_stale_until_the_next_grid() {
+        let mut s = connected();
+        s.type_sent(66);
+        assert!(s.stale.contains(&66));
+        s.apply(Event::Grid {
+            body: body(),
+            blocks: vec![],
+        });
+        assert!(s.stale.is_empty());
+    }
+
+    #[test]
+    fn disconnect_closes_the_tuner() {
+        let mut s = connected();
+        s.tuner_on = true;
+        s.apply(Event::TunerHz(440.0));
+        s.apply(Event::Disconnected("gone".into()));
+        assert!(!s.tuner_on);
+        assert_eq!(s.tuner_hz, None);
+    }
+
+    #[test]
+    fn local_echo_updates_bypass_and_channel_for_current_scene() {
+        let mut s = connected();
+        s.body = Some(amp_body());
         s.scene = 2;
         s.set_bypass_local(58, true);
         s.set_channel_local(58, 3);
@@ -244,7 +330,7 @@ mod tests {
                 enum_label: None,
             }],
         };
-        let mut s = AppState::default();
+        let mut s = connected();
         s.apply(Event::Grid {
             body: body(),
             blocks: vec![blk(1000)],

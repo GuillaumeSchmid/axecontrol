@@ -11,7 +11,6 @@ use std::sync::mpsc::Sender;
 pub struct TransportUi {
     /// Scene being renamed and its edit buffer.
     editing: Option<(u8, String, bool)>,
-    tuner_on: bool,
 }
 
 /// Nearest note name and cents offset (A4 = 440 Hz).
@@ -34,41 +33,47 @@ fn note_cents(hz: f32) -> Option<(String, f32)> {
 }
 
 pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Sender<Command>) {
-    ui.horizontal(|ui| {
-        for i in 0..8u8 {
-            scene_button(ui, st, t, i, tx);
-        }
-        ui.separator();
-        let mut tempo = i32::from(st.tempo.clamp(24, 250));
-        if ui
-            .dev_drag_value_i32_range("transport.tempo", &mut tempo, 24..=250)
-            .changed()
-        {
-            st.tempo = tempo as u16; // 24..=250 by the range above
-            let _ = tx.send(Command::SetTempo(st.tempo));
-        }
-        ui.label("BPM");
-        if ui.dev_button("transport.tap", "Tap").clicked() {
-            let _ = tx.send(Command::TapTempo);
-        }
-        if ui
-            .dev_toggle_value("transport.tuner", &mut t.tuner_on, "Tuner")
-            .changed()
-        {
-            let _ = tx.send(Command::Tuner(t.tuner_on));
-        }
+    // Wraps so tempo, tap and tuner stay on screen at 1280 px with long scene names;
+    // disabled while disconnected, since nothing would be sent.
+    let connected = st.is_connected();
+    ui.add_enabled_ui(connected, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for i in 0..8u8 {
+                scene_button(ui, st, t, i, tx);
+            }
+            ui.separator();
+            let mut tempo = i32::from(st.tempo.clamp(24, 250));
+            if ui
+                .dev_drag_value_i32_range("transport.tempo", &mut tempo, 24..=250)
+                .changed()
+            {
+                st.tempo = tempo as u16; // 24..=250 by the range above
+                let _ = tx.send(Command::SetTempo(st.tempo));
+            }
+            ui.label("BPM");
+            if ui.dev_button("transport.tap", "Tap").clicked() {
+                let _ = tx.send(Command::TapTempo);
+            }
+            if ui
+                .dev_toggle_value("transport.tuner", &mut st.tuner_on, "Tuner")
+                .changed()
+            {
+                let _ = tx.send(Command::Tuner(st.tuner_on));
+                if !st.tuner_on {
+                    st.tuner_closed();
+                }
+            }
+        })
     });
-    if t.tuner_on {
+    if st.tuner_on {
         let mut close = false;
         egui::Window::new("Tuner")
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                let (note, cents) = st
-                    .tuner_hz
-                    .and_then(note_cents)
-                    .unwrap_or(("--".into(), 0.0));
+                let hz = st.tuner_hz.filter(|h| *h > 0.0); // 0: no signal
+                let (note, cents) = hz.and_then(note_cents).unwrap_or(("--".into(), 0.0));
                 ui.dev_label(
                     "tuner.note",
                     egui::RichText::new(note).size(48.0).color(ACCENT),
@@ -76,7 +81,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
                 ui.dev_label("tuner.cents", format!("{cents:+.0} cents"));
                 ui.dev_label(
                     "tuner.hz",
-                    st.tuner_hz.map_or("-- Hz".into(), |h| format!("{h:.1} Hz")),
+                    hz.map_or("-- Hz".into(), |h| format!("{h:.1} Hz")),
                 );
                 close = ui.dev_button("transport.tuner_close", "Close").clicked();
             });
@@ -84,7 +89,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
         close |=
             !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape));
         if close {
-            t.tuner_on = false;
+            st.tuner_closed();
             let _ = tx.send(Command::Tuner(false));
         }
     }

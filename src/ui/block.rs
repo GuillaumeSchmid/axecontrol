@@ -51,52 +51,68 @@ pub fn show(
         .find(|b| b.effect_id == eid && (b.channel.is_none() || b.channel == ch_idx.or(Some(0))))
         .cloned()
     else {
-        ui.label("No parameters decoded for this block");
+        // A sent preset switch clears every block until the re-read lands.
+        ui.label(if st.blocks.is_empty() && st.body.is_some() {
+            "Loading parameters..."
+        } else {
+            "No parameters decoded for this block"
+        });
         return;
     };
+    let connected = st.is_connected();
+    let note = read_only_note(&db, ch_idx, st.stale.contains(&eid));
 
     let was_bypassed = bypassed;
     let (mut set_bypass, mut set_ch) = (None, None);
-    ui.horizontal(|ui| {
-        ui.heading(format!("{} {}", cat_name(cat, &db), db.instance));
-        if ui
-            .dev_toggle_value(
-                "block.bypass",
-                &mut bypassed,
-                egui::RichText::new("Bypass").color(if was_bypassed {
-                    CORAL
-                } else {
-                    ui.visuals().text_color()
-                }),
-            )
-            .changed()
-        {
-            set_bypass = Some(bypassed);
-        }
-        for (i, c) in CHANNELS.iter().enumerate() {
-            let mut on = ch_now == Some(*c);
+    // Nothing is sent while disconnected, so nothing may look edited either.
+    ui.add_enabled_ui(connected, |ui| {
+        ui.horizontal(|ui| {
+            ui.heading(format!("{} {}", cat_name(cat, &db), db.instance));
             if ui
-                .dev_toggle_value(format!("block.channel.{c}"), &mut on, c.to_string())
-                .clicked()
+                .dev_toggle_value(
+                    "block.bypass",
+                    &mut bypassed,
+                    egui::RichText::new("Bypass").color(if was_bypassed {
+                        CORAL
+                    } else {
+                        ui.visuals().text_color()
+                    }),
+                )
+                .changed()
             {
-                set_ch = Some(i as u8);
+                set_bypass = Some(bypassed);
             }
-        }
+            for (i, c) in CHANNELS.iter().enumerate() {
+                let mut on = ch_now == Some(*c);
+                if ui
+                    .dev_toggle_value(format!("block.channel.{c}"), &mut on, c.to_string())
+                    .clicked()
+                {
+                    set_ch = Some(i as u8);
+                }
+            }
+            if let Some(n) = &note {
+                ui.dev_label("block.read_only", egui::RichText::new(n).color(AMBER));
+            }
+        })
     });
     let mut edits = Vec::new();
-    type_combo(ui, &db, cat, cal, &mut edits);
-    ui.separator();
-    // Explicit rows: `horizontal_wrapped` does not wrap nested `add_enabled_ui` cells.
     let ro: &AppState = st;
-    let cols = ((ui.available_width() / (CELL_W + ui.spacing().item_spacing.x)) as usize).max(1);
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for row in db.params.chunks(cols) {
-            ui.horizontal_top(|ui| {
-                for p in row {
-                    param_cell(ui, &db, p, cat, cal, ro, &mut edits);
-                }
-            });
-        }
+    ui.add_enabled_ui(connected && note.is_none(), |ui| {
+        type_combo(ui, &db, cat, cal, &mut edits);
+        ui.separator();
+        // Explicit rows: `horizontal_wrapped` does not wrap nested `add_enabled_ui` cells.
+        let cols =
+            ((ui.available_width() / (CELL_W + ui.spacing().item_spacing.x)) as usize).max(1);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for row in db.params.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    for p in row {
+                        param_cell(ui, &db, p, cat, cal, ro, &mut edits);
+                    }
+                });
+            }
+        });
     });
 
     if let Some(b) = set_bypass {
@@ -119,8 +135,25 @@ pub fn show(
             }
             Edit::Type(v) => {
                 let _ = tx.send(Command::SetType { eid, value: v });
+                st.type_sent(eid);
             }
         }
+    }
+}
+
+/// Why the selected block's params are read-only, if they are. Non-amp blocks decode
+/// channel A only, so another active channel's values are unknown; after a type change
+/// the values belong to the old type until the re-read.
+fn read_only_note(db: &DecodedBlock, active: Option<u8>, stale: bool) -> Option<String> {
+    if stale {
+        return Some("loading...".into());
+    }
+    match active {
+        Some(ch) if db.channel.is_none() && ch != 0 => Some(format!(
+            "channel {} values not decoded",
+            CHANNELS[usize::from(ch)]
+        )),
+        _ => None,
     }
 }
 
@@ -342,7 +375,39 @@ fn enum_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::pretty_label;
+    use super::{CHANNELS, pretty_label, read_only_note};
+    use crate::codec::block_params::DecodedBlock;
+
+    fn blk(channel: Option<u8>) -> DecodedBlock {
+        DecodedBlock {
+            effect_id: 46,
+            family: "COMP".into(),
+            slug: "comp".into(),
+            instance: 1,
+            channel,
+            type_name: None,
+            params: vec![],
+        }
+    }
+
+    #[test]
+    fn non_amp_block_is_read_only_off_channel_a() {
+        assert_eq!(read_only_note(&blk(None), Some(0), false), None);
+        assert_eq!(read_only_note(&blk(None), None, false), None);
+        for ch in 1..4u8 {
+            assert_eq!(
+                read_only_note(&blk(None), Some(ch), false),
+                Some(format!(
+                    "channel {} values not decoded",
+                    CHANNELS[usize::from(ch)]
+                ))
+            );
+        }
+        // amps decode every channel
+        assert_eq!(read_only_note(&blk(Some(2)), Some(2), false), None);
+        // a sent type change waits for the re-read
+        assert!(read_only_note(&blk(Some(0)), Some(0), true).is_some());
+    }
 
     #[test]
     fn label_fallback_strips_family_and_title_cases() {

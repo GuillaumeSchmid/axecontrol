@@ -68,7 +68,9 @@ pub fn show(
 ) -> bool {
     let mut connect = false;
     let mut committed = None;
-    ui.horizontal(|ui| {
+    let mut switched = false;
+    let connected = st.is_connected();
+    ui.horizontal_wrapped(|ui| {
         let (label, status) = match &st.connection {
             ConnState::Connected { .. } => ("Reconnect", "Connected".to_string()),
             ConnState::Connecting => ("Connect", "Connecting...".to_string()),
@@ -93,32 +95,50 @@ pub fn show(
         }
         ui.separator();
         if let Some((n, name)) = &st.preset {
-            if ui.dev_button("topbar.preset_prev", "<").clicked() {
-                let _ = tx.send(Command::SelectPreset(prev_preset(*n)));
-            }
-            ui.dev_label("topbar.preset_number", format!("{n:03}"));
-            if ui.dev_button("topbar.preset_next", ">").clicked() {
-                let _ = tx.send(Command::SelectPreset((n + 1) % PRESET_COUNT));
-            }
-            let r = ui.dev_text_edit("topbar.preset_name", name_buf);
-            // Never per keystroke: Enter or focus loss commits, Escape cancels.
-            let (enter, escape) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::Enter),
-                    i.key_pressed(egui::Key::Escape),
-                )
-            });
-            match name_field_outcome(r.lost_focus(), r.has_focus(), escape, enter, name_buf, name) {
-                Some(NameEdit::Commit) => {
-                    let _ = tx.send(Command::SetPresetName(name_buf.clone()));
-                    committed = Some(name_buf.clone());
+            // Disabled while disconnected: nothing would be sent.
+            ui.add_enabled_ui(connected, |ui| {
+                let mut select = None;
+                if ui.dev_button("topbar.preset_prev", "<").clicked() {
+                    select = Some(prev_preset(*n));
                 }
-                Some(NameEdit::Cancel) => name_buf.clone_from(name),
-                None if !(r.has_focus() || r.lost_focus()) => name_buf.clone_from(name),
-                None => {}
-            }
+                ui.dev_label("topbar.preset_number", format!("{n:03}"));
+                if ui.dev_button("topbar.preset_next", ">").clicked() {
+                    select = Some((n + 1) % PRESET_COUNT);
+                }
+                if let Some(p) = select {
+                    let _ = tx.send(Command::SelectPreset(p));
+                    switched = true;
+                }
+                let r = ui.dev_text_edit("topbar.preset_name", name_buf);
+                // Never per keystroke: Enter or focus loss commits, Escape cancels.
+                let (enter, escape) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
+                match name_field_outcome(
+                    r.lost_focus(),
+                    r.has_focus(),
+                    escape,
+                    enter,
+                    name_buf,
+                    name,
+                ) {
+                    Some(NameEdit::Commit) => {
+                        let _ = tx.send(Command::SetPresetName(name_buf.clone()));
+                        committed = Some(name_buf.clone());
+                    }
+                    Some(NameEdit::Cancel) => name_buf.clone_from(name),
+                    None if !(r.has_focus() || r.lost_focus()) => name_buf.clone_from(name),
+                    None => {}
+                }
+            });
         }
     });
+    if switched {
+        st.preset_switch_sent();
+    }
     // Optimistic, so the field does not flash back before `Event::Preset` arrives.
     if let (Some(name), Some((_, cur))) = (committed, st.preset.as_mut()) {
         *cur = name;
