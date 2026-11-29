@@ -46,6 +46,7 @@ pub fn parse(bytes: &[u8]) -> Option<Frame<'_>> {
     })
 }
 
+/// Panics if `n > 0x3fff`; callers must range-check first.
 pub fn encode14(n: u16) -> [u8; 2] {
     assert!(n <= 0x3fff, "encode14: {n} out of range");
     [(n & 0x7f) as u8, (n >> 7) as u8]
@@ -65,6 +66,7 @@ pub fn unpack_value16(b0: u8, b1: u8, b2: u8) -> u16 {
 
 /// Sliding-window 8-to-7 pack: N raw bytes become N+1 septets. Window is 7
 /// bytes wide; use `pack_septets_chunked` for longer input.
+/// Panics if `raw.len() > 7`; callers must range-check first.
 pub fn pack_septets(raw: &[u8]) -> Vec<u8> {
     assert!(
         raw.len() <= 7,
@@ -81,19 +83,23 @@ pub fn pack_septets(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn unpack_septets(wire: &[u8], raw_len: usize) -> Vec<u8> {
+/// `None` unless `raw_len <= 7` and `wire` is exactly `raw_len + 1` septets.
+pub fn unpack_septets(wire: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    if raw_len > 7 || wire.len() != raw_len + 1 {
+        return None;
+    }
     let mut out = vec![0u8; raw_len];
     for (i, &w) in wire.iter().enumerate() {
         let k = i + 1;
         let b = w & 0x7f;
-        if i > 0 && i - 1 < raw_len {
+        if i > 0 {
             out[i - 1] |= ((!(0x7fu32 >> k) & b as u32) >> (8 - k)) as u8;
         }
         if i < raw_len {
             out[i] = b << k;
         }
     }
-    out
+    Some(out)
 }
 
 /// Window restarts every 7 raw bytes (7 -> 8 septets).
@@ -101,16 +107,19 @@ pub fn pack_septets_chunked(raw: &[u8]) -> Vec<u8> {
     raw.chunks(7).flat_map(pack_septets).collect()
 }
 
-pub fn unpack_septets_chunked(wire: &[u8], raw_len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw_len);
-    let mut pos = 0;
-    while out.len() < raw_len {
-        let n = (raw_len - out.len()).min(7);
-        let end = (pos + n + 1).min(wire.len());
-        out.extend(unpack_septets(&wire[pos..end], n));
-        pos += n + 1;
+/// `None` unless `wire` is exactly the packed length for `raw_len` bytes.
+pub fn unpack_septets_chunked(wire: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    if raw_len.checked_add(raw_len.div_ceil(7))? != wire.len() {
+        return None;
     }
-    out
+    let mut out = Vec::with_capacity(raw_len);
+    let mut left = raw_len;
+    for w in wire.chunks(8) {
+        let n = left.min(7);
+        out.extend(unpack_septets(w, n)?);
+        left -= n;
+    }
+    Some(out)
 }
 
 /// IEEE-754 f32 as 5 LSB-first septets (gen-3 `encode5SeptetFloat32`).
@@ -142,8 +151,8 @@ pub fn build_firmware_query(model: u8) -> Vec<u8> {
 
 /// `(major, minor)` from a fn 0x08 reply.
 pub fn parse_firmware(frame: &[u8]) -> Option<(u8, u8)> {
-    (parse_identify(frame).is_some() && frame[5] == FN_FIRMWARE && frame.len() >= 8)
-        .then(|| (frame[6], frame[7]))
+    parse_identify(frame)?;
+    (frame[5] == FN_FIRMWARE && frame.len() >= 8).then(|| (frame[6], frame[7]))
 }
 
 #[cfg(test)]
@@ -206,12 +215,24 @@ mod tests {
                 .collect();
             let w = pack_septets_chunked(&raw);
             assert!(w.iter().all(|b| *b < 0x80));
-            assert_eq!(unpack_septets_chunked(&w, n), raw);
+            assert_eq!(unpack_septets_chunked(&w, n).unwrap(), raw);
             if n <= 7 {
                 assert_eq!(pack_septets(&raw), w);
-                assert_eq!(unpack_septets(&w, n), raw);
+                assert_eq!(unpack_septets(&w, n).unwrap(), raw);
             }
         }
+    }
+
+    #[test]
+    fn unpack_never_panics_on_bad_lengths() {
+        let w = [0x55u8; 20];
+        assert_eq!(unpack_septets(&w[..9], 8), None); // raw_len > 7
+        assert_eq!(unpack_septets(&w, 4), None); // oversized wire
+        assert_eq!(unpack_septets(&w[..3], 4), None); // short wire
+        assert_eq!(unpack_septets_chunked(&w[..3], 20), None); // truncated
+        assert_eq!(unpack_septets_chunked(&w, 4), None); // oversized
+        assert_eq!(unpack_septets_chunked(&[], usize::MAX), None);
+        assert_eq!(unpack_septets_chunked(&[], 0), Some(vec![]));
     }
 
     #[test]
@@ -241,10 +262,10 @@ mod tests {
         for (v, wire) in samples {
             let raw = v.to_le_bytes();
             assert_eq!(pack_septets(&raw), wire, "{v}");
-            assert_eq!(unpack_septets(&wire, 4), raw, "{v}");
+            assert_eq!(unpack_septets(&wire, 4).unwrap(), raw, "{v}");
         }
         let raw = [1u8, 2, 3, 4];
-        assert_eq!(unpack_septets(&pack_septets(&raw), 4), raw);
+        assert_eq!(unpack_septets(&pack_septets(&raw), 4).unwrap(), raw);
     }
 
     #[test]
