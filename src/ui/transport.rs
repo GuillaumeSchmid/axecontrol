@@ -80,7 +80,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
                 );
                 close = ui.dev_button("transport.tuner_close", "Close").clicked();
             });
-        close |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // Escape also cancels a focused rename; do not let it close the tuner too.
+        close |= !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Escape));
         if close {
             t.tuner_on = false;
             let _ = tx.send(Command::Tuner(false));
