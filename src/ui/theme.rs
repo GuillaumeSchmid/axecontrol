@@ -7,11 +7,25 @@ pub const CORAL: Color32 = Color32::from_rgb(0xd6, 0x54, 0x3f);
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     for (name, bytes, family) in [
-        ("HankenGrotesk", &include_bytes!("../../assets/fonts/HankenGrotesk.ttf")[..], FontFamily::Proportional),
-        ("JetBrainsMono", &include_bytes!("../../assets/fonts/JetBrainsMono.ttf")[..], FontFamily::Monospace),
+        (
+            "HankenGrotesk",
+            &include_bytes!("../../assets/fonts/HankenGrotesk.ttf")[..],
+            FontFamily::Proportional,
+        ),
+        (
+            "JetBrainsMono",
+            &include_bytes!("../../assets/fonts/JetBrainsMono.ttf")[..],
+            FontFamily::Monospace,
+        ),
     ] {
-        fonts.font_data.insert(name.into(), FontData::from_static(bytes).into());
-        fonts.families.entry(family).or_default().insert(0, name.into());
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.into());
     }
     ctx.set_fonts(fonts);
 

@@ -39,7 +39,11 @@ pub fn parse(bytes: &[u8]) -> Option<Frame<'_>> {
     if checksum(&bytes[..cs_at]) != bytes[cs_at] {
         return None;
     }
-    Some(Frame { model: bytes[4], func: bytes[5], payload: &bytes[6..cs_at] })
+    Some(Frame {
+        model: bytes[4],
+        func: bytes[5],
+        payload: &bytes[6..cs_at],
+    })
 }
 
 pub fn encode14(n: u16) -> [u8; 2] {
@@ -62,7 +66,10 @@ pub fn unpack_value16(b0: u8, b1: u8, b2: u8) -> u16 {
 /// Sliding-window 8-to-7 pack: N raw bytes become N+1 septets. Window is 7
 /// bytes wide; use `pack_septets_chunked` for longer input.
 pub fn pack_septets(raw: &[u8]) -> Vec<u8> {
-    assert!(raw.len() <= 7, "pack_septets: use the chunked variant above 7 bytes");
+    assert!(
+        raw.len() <= 7,
+        "pack_septets: use the chunked variant above 7 bytes"
+    );
     let mut out = Vec::with_capacity(raw.len() + 1);
     let mut carry = 0u8;
     for (i, &b) in raw.iter().enumerate() {
@@ -113,7 +120,11 @@ pub fn pack_f32(v: f32) -> [u8; 5] {
 }
 
 pub fn unpack_f32(s: &[u8; 5]) -> f32 {
-    f32::from_bits(s.iter().enumerate().fold(0u32, |a, (i, &b)| a | ((b & 0x7f) as u32) << (7 * i)))
+    f32::from_bits(
+        s.iter()
+            .enumerate()
+            .fold(0u32, |a, (i, &b)| a | ((b & 0x7f) as u32) << (7 * i)),
+    )
 }
 
 pub fn build_identify_broadcast() -> Vec<u8> {
@@ -143,7 +154,14 @@ mod tests {
     fn build_and_parse_round_trip() {
         let f = build(0x10, 0x0c, &[0x7f]);
         assert_eq!(*f.last().unwrap(), 0xf7);
-        assert_eq!(parse(&f), Some(Frame { model: 0x10, func: 0x0c, payload: &[0x7f] }));
+        assert_eq!(
+            parse(&f),
+            Some(Frame {
+                model: 0x10,
+                func: 0x0c,
+                payload: &[0x7f]
+            })
+        );
     }
 
     #[test]
@@ -183,7 +201,9 @@ mod tests {
     #[test]
     fn septet_round_trip() {
         for n in 1..=20usize {
-            let raw: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(37).wrapping_add(0x81)).collect();
+            let raw: Vec<u8> = (0..n)
+                .map(|i| (i as u8).wrapping_mul(37).wrapping_add(0x81))
+                .collect();
             let w = pack_septets_chunked(&raw);
             assert!(w.iter().all(|b| *b < 0x80));
             assert_eq!(unpack_septets_chunked(&w, n), raw);
@@ -237,20 +257,29 @@ mod tests {
     #[test]
     fn identify_broadcast_frame() {
         let cs = (0xf0 ^ 0x01 ^ 0x74 ^ 0x7f) & 0x7f;
-        assert_eq!(build_identify_broadcast(), [0xf0, 0x00, 0x01, 0x74, 0x7f, 0x00, cs, 0xf7]);
+        assert_eq!(
+            build_identify_broadcast(),
+            [0xf0, 0x00, 0x01, 0x74, 0x7f, 0x00, cs, 0xf7]
+        );
     }
 
     #[test]
     fn identify_reply_parses_model() {
         assert_eq!(parse_identify(&build(0x10, 0x00, &[])), Some(0x10));
-        assert_eq!(parse_identify(&[0xf0, 0x43, 0x00, 0x08, 0x11, 0x00, 0xf7]), None);
+        assert_eq!(
+            parse_identify(&[0xf0, 0x43, 0x00, 0x08, 0x11, 0x00, 0xf7]),
+            None
+        );
         assert_eq!(parse_identify(&[0xf0, 0x00, 0x01, 0x74, 0x11]), None);
     }
 
     #[test]
     fn firmware_query_frames() {
         let cs = (0xf0 ^ 0x01 ^ 0x74 ^ 0x11 ^ 0x08) & 0x7f;
-        assert_eq!(build_firmware_query(0x11), [0xf0, 0x00, 0x01, 0x74, 0x11, 0x08, cs, 0xf7]);
+        assert_eq!(
+            build_firmware_query(0x11),
+            [0xf0, 0x00, 0x01, 0x74, 0x11, 0x08, cs, 0xf7]
+        );
         let q = build_firmware_query(0x10);
         assert_eq!(parse(&q).unwrap().func, 0x08);
     }
@@ -261,8 +290,17 @@ mod tests {
         f.extend(b"11/03/2025\0");
         f.push(0xf7);
         assert_eq!(parse_firmware(&f), Some((12, 0)));
-        assert_eq!(parse_firmware(&[0xf0, 0x43, 0x00, 0x08, 0x11, 0x08, 1, 0, 0xf7]), None);
-        assert_eq!(parse_firmware(&[0xf0, 0x00, 0x01, 0x74, 0x11, 0x00, 0x00, 0xf7]), None);
-        assert_eq!(parse_firmware(&[0xf0, 0x00, 0x01, 0x74, 0x11, 0x08, 0x0c]), None);
+        assert_eq!(
+            parse_firmware(&[0xf0, 0x43, 0x00, 0x08, 0x11, 0x08, 1, 0, 0xf7]),
+            None
+        );
+        assert_eq!(
+            parse_firmware(&[0xf0, 0x00, 0x01, 0x74, 0x11, 0x00, 0x00, 0xf7]),
+            None
+        );
+        assert_eq!(
+            parse_firmware(&[0xf0, 0x00, 0x01, 0x74, 0x11, 0x08, 0x0c]),
+            None
+        );
     }
 }
