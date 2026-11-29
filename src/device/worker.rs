@@ -1,0 +1,702 @@
+//! Device worker thread: owns the driver, takes `Command`s from the UI, emits `Event`s.
+//! Behaviour per the Task 8 brief and controller rulings (coalescing, broadcast refresh,
+//! polling, capture, Link error = device gone).
+
+use super::driver::{Axe3Driver, DriverError};
+use super::link::{Dir, Link, LinkError};
+use crate::calibration::Calibration;
+use crate::catalog;
+use crate::codec::axe3::is_state_broadcast;
+use crate::codec::block_params::DecodedBlock;
+use crate::codec::body::PresetBody;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Connect,
+    Disconnect,
+    Refresh,
+    SetParam {
+        eid: u16,
+        pid: u16,
+        value: u16,
+    },
+    SetType {
+        eid: u16,
+        value: u16,
+    },
+    /// Wire 1 means bypassed.
+    SetBypass {
+        eid: u16,
+        bypassed: bool,
+    },
+    SetChannel {
+        eid: u16,
+        ch: u8,
+    },
+    SetScene(u8),
+    SetSceneName(u8, String),
+    SelectPreset(u16),
+    SetPresetName(String),
+    SetTempo(u16),
+    TapTempo,
+    Tuner(bool),
+    Capture(bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Connected {
+        port: String,
+        model: u8,
+        firmware: (u8, u8),
+    },
+    Disconnected(String),
+    Preset {
+        number: u16,
+        name: String,
+    },
+    Grid {
+        body: PresetBody,
+        blocks: Vec<DecodedBlock>,
+    },
+    Scene(u8),
+    Tempo(u16),
+    TunerHz(f32),
+    ParamAck {
+        eid: u16,
+        pid: u16,
+        value: u16,
+    },
+    Error(String),
+    Frame {
+        dir: Dir,
+        at: Instant,
+        bytes: Vec<u8>,
+    },
+}
+
+pub type MakeLink = Box<dyn Fn() -> Result<Box<dyn Link>, LinkError> + Send>;
+
+/// Loop intervals; tests shrink them.
+#[derive(Clone, Copy)]
+pub(crate) struct Timing {
+    /// Longest wait on the link per loop turn (bounds command latency).
+    pub idle: Duration,
+    pub tuner: Duration,
+    /// Tempo and scene polls.
+    pub slow: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            idle: Duration::from_millis(20),
+            tuner: Duration::from_millis(50),
+            slow: Duration::from_secs(1),
+        }
+    }
+}
+
+pub fn spawn(
+    make_link: MakeLink,
+    repaint: Box<dyn Fn() + Send>,
+) -> (Sender<Command>, Receiver<Event>) {
+    spawn_with(make_link, repaint, Timing::default())
+}
+
+pub(crate) fn spawn_with(
+    make_link: MakeLink,
+    repaint: Box<dyn Fn() + Send>,
+    timing: Timing,
+) -> (Sender<Command>, Receiver<Event>) {
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let now = Instant::now();
+    let w = Worker {
+        cmd_rx,
+        ev_tx,
+        repaint,
+        make_link,
+        timing,
+        drv: None,
+        capture: false,
+        tuner: false,
+        refresh: false,
+        alive: true,
+        last_tempo: None,
+        last_scene: None,
+        next_tuner: now,
+        next_slow: now,
+    };
+    std::thread::spawn(move || w.run());
+    (cmd_tx, ev_rx)
+}
+
+struct Worker {
+    cmd_rx: Receiver<Command>,
+    ev_tx: Sender<Event>,
+    repaint: Box<dyn Fn() + Send>,
+    make_link: MakeLink,
+    timing: Timing,
+    drv: Option<Axe3Driver>,
+    capture: bool,
+    tuner: bool,
+    refresh: bool,
+    /// False once the UI dropped the event receiver.
+    alive: bool,
+    last_tempo: Option<u16>,
+    last_scene: Option<u8>,
+    next_tuner: Instant,
+    next_slow: Instant,
+}
+
+/// Fold `SetParam`s onto the first one for the same `(eid, pid)` (last value wins);
+/// everything else keeps its place.
+fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
+    let mut out: Vec<Command> = Vec::with_capacity(cmds.len());
+    for c in cmds {
+        if let Command::SetParam { eid, pid, value } = c {
+            let prev = out.iter_mut().find_map(|o| match o {
+                Command::SetParam {
+                    eid: e,
+                    pid: p,
+                    value: v,
+                } if (*e, *p) == (eid, pid) => Some(v),
+                _ => None,
+            });
+            if let Some(v) = prev {
+                *v = value;
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl Worker {
+    fn run(mut self) {
+        while self.alive {
+            let mut batch = Vec::new();
+            if self.drv.is_none() {
+                match self.cmd_rx.recv() {
+                    Ok(c) => batch.push(c),
+                    Err(_) => return,
+                }
+            }
+            loop {
+                match self.cmd_rx.try_recv() {
+                    Ok(c) => batch.push(c),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            let idle = if batch.is_empty() {
+                self.timing.idle
+            } else {
+                Duration::ZERO
+            };
+            for c in coalesce(batch) {
+                self.exec(c);
+            }
+            if self.drv.is_some() {
+                self.listen(idle);
+            }
+            if self.drv.is_some() && self.refresh {
+                self.refresh = false;
+                self.reread();
+            }
+            if self.drv.is_some() {
+                self.poll();
+            }
+        }
+    }
+
+    fn emit(&mut self, e: Event) {
+        self.alive &= self.ev_tx.send(e).is_ok();
+        (self.repaint)();
+    }
+
+    /// Link errors mean the device is gone; everything else is reported and we stay connected.
+    fn fail(&mut self, e: DriverError) {
+        if matches!(e, DriverError::Link(_)) {
+            self.drv = None;
+            self.tuner = false;
+            self.emit(Event::Disconnected(e.to_string()));
+        } else {
+            self.emit(Event::Error(e.to_string()));
+        }
+    }
+
+    fn with<T>(&mut self, f: impl FnOnce(&mut Axe3Driver) -> Result<T, DriverError>) -> Option<T> {
+        match f(self.drv.as_mut()?) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.fail(e);
+                None
+            }
+        }
+    }
+
+    fn apply_tap(&mut self) {
+        let tap = self.capture.then(|| {
+            let tx = self.ev_tx.clone();
+            Box::new(move |dir, bytes: &[u8]| {
+                let _ = tx.send(Event::Frame {
+                    dir,
+                    at: Instant::now(),
+                    bytes: bytes.to_vec(),
+                });
+            }) as super::driver::Tap
+        });
+        if let Some(d) = self.drv.as_mut() {
+            d.set_tap(tap);
+        }
+    }
+
+    fn connect(&mut self) {
+        self.drv = None;
+        let link = match (self.make_link)() {
+            Ok(l) => l,
+            Err(e) => return self.emit(Event::Disconnected(e.to_string())),
+        };
+        self.drv = Some(Axe3Driver::new(
+            link,
+            catalog::axe3(),
+            Calibration::default(),
+        ));
+        self.apply_tap();
+        let Some((model, firmware)) = self.with(|d| d.identify()) else {
+            if self.drv.take().is_some() {
+                self.emit(Event::Disconnected("device did not identify".into()));
+            }
+            return;
+        };
+        self.tuner = false;
+        self.last_tempo = None;
+        self.last_scene = None;
+        let now = Instant::now();
+        (self.next_tuner, self.next_slow) = (now, now);
+        // ponytail: the link has no port name; add one to `Link` when the UI shows it.
+        self.emit(Event::Connected {
+            port: "Axe-Fx III".into(),
+            model,
+            firmware,
+        });
+        self.reread();
+    }
+
+    /// Re-read preset name and grid.
+    fn reread(&mut self) {
+        if let Some((number, name)) = self.with(|d| d.preset_ref()) {
+            self.emit(Event::Preset { number, name });
+        }
+        if let Some((body, blocks)) = self.with(|d| d.grid()) {
+            self.emit(Event::Grid { body, blocks });
+        }
+    }
+
+    fn exec(&mut self, c: Command) {
+        match c {
+            Command::Connect => return self.connect(),
+            Command::Capture(on) => {
+                self.capture = on;
+                return self.apply_tap();
+            }
+            Command::Disconnect => {
+                if self.drv.take().is_some() {
+                    self.tuner = false;
+                    self.emit(Event::Disconnected("disconnected".into()));
+                }
+                return;
+            }
+            _ if self.drv.is_none() => return self.emit(Event::Error("not connected".into())),
+            _ => {}
+        }
+        match c {
+            Command::Refresh => self.refresh = true,
+            Command::SetParam { eid, pid, value } => {
+                if self.with(|d| d.set_param(eid, pid, value)).is_some() {
+                    self.emit(Event::ParamAck { eid, pid, value });
+                }
+            }
+            Command::SetType { eid, value } => {
+                self.with(|d| d.set_type(eid, value));
+            }
+            Command::SetBypass { eid, bypassed } => {
+                self.with(|d| d.set_bypass(eid, bypassed));
+            }
+            Command::SetChannel { eid, ch } => {
+                self.with(|d| d.set_channel(eid, ch));
+            }
+            Command::SetScene(i) => {
+                self.with(|d| d.set_scene(i));
+            }
+            Command::SetSceneName(i, n) => {
+                self.with(|d| d.set_scene_name(i, &n));
+            }
+            Command::SelectPreset(n) => self.refresh |= self.with(|d| d.select_preset(n)).is_some(),
+            Command::SetPresetName(n) => {
+                self.refresh |= self.with(|d| d.set_preset_name(&n)).is_some()
+            }
+            Command::SetTempo(b) => {
+                self.with(|d| d.set_tempo(b));
+            }
+            Command::TapTempo => {
+                self.with(|d| d.tap_tempo());
+            }
+            Command::Tuner(on) => {
+                if self.with(|d| d.tuner_on(on)).is_some() {
+                    self.tuner = on;
+                }
+            }
+            Command::Connect | Command::Disconnect | Command::Capture(_) => unreachable!(),
+        }
+    }
+
+    /// Wait up to `wait` for an unsolicited frame, then take whatever else is queued;
+    /// a burst of broadcasts is one refresh.
+    fn listen(&mut self, wait: Duration) {
+        let mut wait = wait;
+        while let Some(f) = self.with(|d| d.recv_idle(wait)).flatten() {
+            self.refresh |= is_state_broadcast(&f);
+            wait = Duration::ZERO;
+        }
+    }
+
+    /// Tuner at 20 Hz while on; tempo and scene every second, emitted when changed.
+    /// Poll timeouts are silent (the next poll retries); only a dead link is reported.
+    fn poll(&mut self) {
+        let now = Instant::now();
+        if self.tuner && now >= self.next_tuner {
+            self.next_tuner = now + self.timing.tuner;
+            if let Some(hz) = self.poll_one(|d| d.tuner_hz()) {
+                self.emit(Event::TunerHz(hz));
+            }
+        }
+        if self.drv.is_some() && now >= self.next_slow {
+            self.next_slow = now + self.timing.slow;
+            if let Some(t) = self.poll_one(|d| d.get_tempo())
+                && self.last_tempo.replace(t) != Some(t)
+            {
+                self.emit(Event::Tempo(t));
+            }
+            if let Some(s) = self.poll_one(|d| d.get_scene())
+                && self.last_scene.replace(s) != Some(s)
+            {
+                self.emit(Event::Scene(s));
+            }
+        }
+    }
+
+    fn poll_one<T>(
+        &mut self,
+        f: impl FnOnce(&mut Axe3Driver) -> Result<T, DriverError>,
+    ) -> Option<T> {
+        let r = f(self.drv.as_mut()?);
+        match r {
+            Ok(v) => Some(v),
+            Err(e @ DriverError::Link(_)) => {
+                self.fail(e);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::axe3;
+    use crate::device::fake::FakeLink;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    const T: Duration = Duration::from_secs(1);
+
+    /// FakeLink plus injectable unsolicited frames and a kill switch.
+    #[derive(Clone)]
+    struct TestLink {
+        fake: FakeLink,
+        inject: Arc<Mutex<VecDeque<Vec<u8>>>>,
+        dead: Arc<AtomicBool>,
+    }
+
+    impl TestLink {
+        fn new() -> Self {
+            TestLink {
+                fake: FakeLink::from_preset_file("tests/fixtures/axe3/gift-of-tone.syx").unwrap(),
+                inject: Default::default(),
+                dead: Default::default(),
+            }
+        }
+    }
+
+    impl Link for TestLink {
+        fn send(&mut self, frame: &[u8]) -> Result<(), LinkError> {
+            if self.dead.load(Ordering::SeqCst) {
+                return Err(LinkError::Closed);
+            }
+            self.fake.send(frame)
+        }
+        fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, LinkError> {
+            if self.dead.load(Ordering::SeqCst) {
+                return Err(LinkError::Closed);
+            }
+            if let Some(f) = self.inject.lock().unwrap().pop_front() {
+                return Ok(Some(f));
+            }
+            self.fake.recv(timeout)
+        }
+    }
+
+    fn timing() -> Timing {
+        Timing {
+            idle: Duration::from_millis(20),
+            tuner: Duration::from_millis(20),
+            slow: Duration::from_secs(3600),
+        }
+    }
+
+    fn start(link: &TestLink, timing: Timing) -> (Sender<Command>, Receiver<Event>) {
+        let l = link.clone();
+        spawn_with(
+            Box::new(move || Ok(Box::new(l.clone()))),
+            Box::new(|| {}),
+            timing,
+        )
+    }
+
+    /// Next event matching `pick`, skipping others.
+    fn wait<R>(rx: &Receiver<Event>, pick: impl Fn(&Event) -> Option<R>) -> R {
+        let end = Instant::now() + T;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let e = rx.recv_timeout(left).expect("event expected");
+            if let Some(r) = pick(&e) {
+                return r;
+            }
+        }
+    }
+
+    fn is_grid(e: &Event) -> Option<()> {
+        matches!(e, Event::Grid { .. }).then_some(())
+    }
+
+    fn broadcast() -> Vec<u8> {
+        crate::codec::sysex::build(axe3::MODEL, 0x74, &[0x42, 0, 0x24, 2, 7])
+    }
+
+    #[test]
+    fn worker_connects_and_emits_grid() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(T).unwrap(),
+            Event::Connected {
+                model: 0x10,
+                firmware: (33, 1),
+                ..
+            }
+        ));
+        assert!(matches!(
+            rx.recv_timeout(T).unwrap(),
+            Event::Preset { number: 0, .. }
+        ));
+        assert!(matches!(rx.recv_timeout(T).unwrap(), Event::Grid { .. }));
+    }
+
+    #[test]
+    fn worker_coalesces_param_sets() {
+        let link = TestLink::new();
+        // a long idle wait keeps the worker asleep while the burst is queued
+        let (tx, rx) = start(
+            &link,
+            Timing {
+                idle: Duration::from_millis(300),
+                ..timing()
+            },
+        );
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        tx.send(Command::SetParam {
+            eid: 66,
+            pid: 11,
+            value: 0,
+        })
+        .unwrap();
+        tx.send(Command::SetBypass {
+            eid: 46,
+            bypassed: true,
+        })
+        .unwrap();
+        for v in 1..50 {
+            tx.send(Command::SetParam {
+                eid: 66,
+                pid: 11,
+                value: v,
+            })
+            .unwrap();
+        }
+        wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
+        let want = [
+            axe3::build_set_param(66, 11, 49),
+            axe3::build_set_bypass(46, true),
+        ];
+        let got: Vec<_> = link
+            .fake
+            .sent()
+            .into_iter()
+            .filter(|f| f[5] == want[0][5] || f[5] == want[1][5])
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn worker_rereads_on_state_broadcast() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        link.inject
+            .lock()
+            .unwrap()
+            .extend((0..5).map(|_| broadcast()));
+        wait(&rx, is_grid);
+        // the burst was one refresh
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    }
+
+    #[test]
+    fn worker_reports_disconnect_when_link_dies() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        link.dead.store(true, Ordering::SeqCst);
+        wait(&rx, |e| matches!(e, Event::Disconnected(_)).then_some(()));
+        link.dead.store(false, Ordering::SeqCst);
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, |e| matches!(e, Event::Connected { .. }).then_some(()));
+        wait(&rx, is_grid);
+    }
+
+    #[test]
+    fn worker_exits_when_command_sender_drops() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        drop(tx);
+        // the thread owns the event sender; it closes when the thread ends
+        let end = Instant::now() + T;
+        while Instant::now() < end {
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                rx.recv_timeout(Duration::from_millis(50))
+            {
+                return;
+            }
+        }
+        panic!("worker still running");
+    }
+
+    #[test]
+    fn worker_errors_stay_connected() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        tx.send(Command::SetParam {
+            eid: 134,
+            pid: 3,
+            value: 1,
+        })
+        .unwrap(); // roster-only
+        wait(&rx, |e| matches!(e, Event::Error(_)).then_some(()));
+        tx.send(Command::Refresh).unwrap();
+        wait(&rx, is_grid);
+    }
+
+    #[test]
+    fn worker_capture_survives_reconnect() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Capture(true)).unwrap();
+        tx.send(Command::Connect).unwrap();
+        let first_tx = wait(&rx, |e| match e {
+            Event::Frame {
+                dir: Dir::Tx,
+                bytes,
+                ..
+            } => Some(bytes.clone()),
+            _ => None,
+        });
+        assert_eq!(first_tx, crate::codec::sysex::build_identify_broadcast());
+        wait(&rx, is_grid);
+        tx.send(Command::Capture(false)).unwrap();
+        tx.send(Command::Refresh).unwrap();
+        wait(&rx, is_grid); // refresh done; the tap was removed before it ran
+        while rx.try_recv().is_ok() {}
+        tx.send(Command::Refresh).unwrap();
+        // events after this point: Preset and Grid only, no frames
+        loop {
+            match rx.recv_timeout(T).unwrap() {
+                Event::Frame { .. } => panic!("capture still on"),
+                Event::Grid { .. } => break,
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn worker_polls_emit_only_on_change() {
+        let link = TestLink::new();
+        let (tx, rx) = start(
+            &link,
+            Timing {
+                slow: Duration::from_millis(30),
+                ..timing()
+            },
+        );
+        tx.send(Command::Connect).unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        drop(tx);
+        let evs: Vec<_> = rx.iter().collect();
+        let n = |f: fn(&Event) -> bool| evs.iter().filter(|e| f(e)).count();
+        assert_eq!(n(|e| matches!(e, Event::Tempo(120))), 1);
+        assert_eq!(n(|e| matches!(e, Event::Scene(0))), 1);
+    }
+
+    #[test]
+    fn tuner_command_opens_page() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        tx.send(Command::Tuner(true)).unwrap();
+        let open = axe3::build_tuner_page_open();
+        let end = Instant::now() + T;
+        while !link.fake.sent().contains(&open) {
+            assert!(Instant::now() < end, "tuner page never opened");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn coalesce_keeps_order_of_first_arrival() {
+        let sp = |pid, value| Command::SetParam { eid: 1, pid, value };
+        let out = coalesce(vec![
+            sp(1, 0),
+            Command::TapTempo,
+            sp(2, 0),
+            sp(1, 5),
+            sp(2, 6),
+        ]);
+        assert_eq!(out, vec![sp(1, 5), Command::TapTempo, sp(2, 6)]);
+    }
+}

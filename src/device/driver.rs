@@ -145,6 +145,16 @@ impl Axe3Driver {
         self.tap = tap;
     }
 
+    /// Read one unsolicited frame while no request is running (state broadcasts, link death).
+    /// The tap sees it as Rx.
+    pub fn recv_idle(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+        let f = self.link.recv(timeout)?;
+        if let (Some(t), Some(f)) = (self.tap.as_mut(), f.as_ref()) {
+            t(Dir::Rx, f);
+        }
+        Ok(f)
+    }
+
     fn ask(
         &mut self,
         frame: &[u8],
@@ -485,6 +495,42 @@ mod tests {
                 (Dir::Tx, axe3::build_tempo_tap()),
             ]
         );
+    }
+
+    #[test]
+    fn recv_idle_reads_taps_and_maps_errors() {
+        use std::sync::{Arc, Mutex};
+        let fake = FakeLink::scripted(vec![(
+            axe3::build_get_tempo(),
+            vec![sysex::build(0x10, 0x74, &[1, 2, 3])],
+        )]);
+        let mut d = driver(&fake);
+        assert_eq!(d.recv_idle(Duration::ZERO).unwrap(), None);
+        // a request leaves the broadcast queued behind a non-matching reply: send raw to queue it
+        let mut raw = fake.clone();
+        raw.send(&axe3::build_get_tempo()).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = log.clone();
+        d.set_tap(Some(Box::new(move |dir, f: &[u8]| {
+            l.lock().unwrap().push((dir, f.to_vec()))
+        })));
+        let got = d.recv_idle(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(*log.lock().unwrap(), vec![(Dir::Rx, got)]);
+
+        struct Dead;
+        impl Link for Dead {
+            fn send(&mut self, _: &[u8]) -> std::result::Result<(), LinkError> {
+                Ok(())
+            }
+            fn recv(&mut self, _: Duration) -> std::result::Result<Option<Vec<u8>>, LinkError> {
+                Err(LinkError::Closed)
+            }
+        }
+        let mut d = Axe3Driver::new(Box::new(Dead), catalog::axe3(), Calibration::default());
+        assert!(matches!(
+            d.recv_idle(Duration::ZERO),
+            Err(DriverError::Link(LinkError::Closed))
+        ));
     }
 
     #[test]
