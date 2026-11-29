@@ -9,13 +9,13 @@ use eguidev::DevUiExt;
 use std::sync::mpsc::Sender;
 
 #[derive(Debug, PartialEq, Eq)]
-enum NameEdit {
+pub(super) enum NameEdit {
     Commit,
     Cancel,
 }
 
 /// Enter or focus moving elsewhere commits; Escape cancels; an unchanged name does nothing.
-fn name_edit_outcome(
+pub(super) fn name_edit_outcome(
     lost_focus: bool,
     enter: bool,
     escape: bool,

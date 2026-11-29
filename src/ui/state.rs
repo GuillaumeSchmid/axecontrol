@@ -52,6 +52,58 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Optimistic local echo of a param write, so the knob does not snap back before a re-read.
+    pub fn set_param_local(
+        &mut self,
+        eid: u16,
+        ch: Option<u8>,
+        pid: u16,
+        raw: u16,
+        value: Option<f64>,
+    ) {
+        if let Some(p) = self
+            .blocks
+            .iter_mut()
+            .filter(|b| b.effect_id == eid && b.channel == ch)
+            .flat_map(|b| b.params.iter_mut())
+            .find(|p| p.param_id == pid)
+        {
+            p.raw = raw;
+            if value.is_some() {
+                p.value = value;
+            }
+        }
+    }
+
+    pub fn set_bypass_local(&mut self, eid: u16, bypassed: bool) {
+        let scene = usize::from(self.scene);
+        if let Some(v) = self.scene_field(eid, |b| &mut b.scene_bypass, scene) {
+            *v = bypassed;
+        }
+    }
+
+    pub fn set_channel_local(&mut self, eid: u16, ch: u8) {
+        let scene = usize::from(self.scene);
+        if let Some(v) = self.scene_field(eid, |b| &mut b.scene_channels, scene) {
+            *v = (b'A' + ch) as char;
+        }
+    }
+
+    fn scene_field<T>(
+        &mut self,
+        eid: u16,
+        f: fn(&mut crate::codec::body::Block) -> &mut Vec<T>,
+        scene: usize,
+    ) -> Option<&mut T> {
+        let b = self
+            .body
+            .as_mut()?
+            .blocks
+            .iter_mut()
+            .find(|b| b.effect_id == eid)?;
+        f(b).get_mut(scene)
+    }
+
     pub fn apply(&mut self, ev: Event) {
         match ev {
             Event::Connected {
@@ -128,6 +180,31 @@ mod tests {
         s.apply(Event::Disconnected("gone".into()));
         assert_eq!(s.connection, ConnState::Disconnected("gone".into()));
         assert!(s.body.is_some());
+    }
+
+    #[test]
+    fn local_echo_updates_bypass_and_channel_for_current_scene() {
+        let mut s = AppState::default();
+        let mut b = body();
+        b.blocks.push(crate::codec::body::Block {
+            block: "Amp".into(),
+            effect_id: 58,
+            type_id: None,
+            type_name: None,
+            scene_channels: vec!['A'; 8],
+            scene_bypass: vec![false; 8],
+        });
+        s.body = Some(b);
+        s.scene = 2;
+        s.set_bypass_local(58, true);
+        s.set_channel_local(58, 3);
+        let b = &s.body.as_ref().unwrap().blocks[0];
+        assert_eq!(
+            b.scene_bypass,
+            [false, false, true, false, false, false, false, false]
+        );
+        assert_eq!(b.scene_channels[2], 'D');
+        assert_eq!(b.scene_channels[1], 'A');
     }
 
     #[test]

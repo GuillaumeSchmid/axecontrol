@@ -19,39 +19,30 @@ pub enum Command {
     Disconnect,
     #[allow(dead_code)] // no caller in M1; only worker tests send it
     Refresh,
-    #[allow(dead_code)] // used in Task 10
     SetParam {
         eid: u16,
         pid: u16,
         value: u16,
     },
-    #[allow(dead_code)] // used in Task 10
     SetType {
         eid: u16,
         value: u16,
     },
     /// Wire 1 means bypassed.
-    #[allow(dead_code)] // used in Task 10
     SetBypass {
         eid: u16,
         bypassed: bool,
     },
-    #[allow(dead_code)] // used in Task 10
     SetChannel {
         eid: u16,
         ch: u8,
     },
-    #[allow(dead_code)] // used in Task 10
     SetScene(u8),
-    #[allow(dead_code)] // used in Task 10
     SetSceneName(u8, String),
     SelectPreset(u16),
     SetPresetName(String),
-    #[allow(dead_code)] // used in Task 10
     SetTempo(u16),
-    #[allow(dead_code)] // used in Task 10
     TapTempo,
-    #[allow(dead_code)] // used in Task 10
     Tuner(bool),
     #[allow(dead_code)] // used in Task 11
     Capture(bool),

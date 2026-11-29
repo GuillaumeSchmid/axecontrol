@@ -48,8 +48,21 @@ fn taper_is_log(r: &RangeRow) -> bool {
     }
 }
 
+/// Display value -> raw wire value (inverse of `raw_to_display`), clamped to the wire range.
+pub fn display_to_raw(r: &RangeRow, display: f64) -> u16 {
+    if r.display_max == r.display_min {
+        return display.round().clamp(0.0, WIRE_MAX) as u16;
+    }
+    let f = if taper_is_log(r) && r.display_max > 0.0 {
+        (display.max(r.display_min) / r.display_min).ln() / (r.display_max / r.display_min).ln()
+    } else {
+        (display - r.display_min) / (r.display_max - r.display_min)
+    };
+    (f * WIRE_MAX).round().clamp(0.0, WIRE_MAX) as u16 // clamped to the u16 wire range
+}
+
 /// taper.ts `gen3RawToDisplay`.
-fn raw_to_display(raw: u16, r: &RangeRow) -> f64 {
+pub fn raw_to_display(r: &RangeRow, raw: u16) -> f64 {
     let f = f64::from(raw) / WIRE_MAX;
     if taper_is_log(r) && r.display_max > 0.0 {
         r.display_min * (r.display_max / r.display_min).powf(f)
@@ -66,7 +79,7 @@ fn find_header(body: &[u8], eid: u16, floor: usize) -> Option<usize> {
 }
 
 /// `<FAMILY>_MODEL` where it exists, else `<FAMILY>_TYPE`.
-fn type_param_for(t: &BlockParamTables, family: &str) -> Option<u16> {
+pub fn type_param_for(t: &BlockParamTables, family: &str) -> Option<u16> {
     let params = t.params_by_family.get(family)?;
     let find = |suffix: &str| {
         let want = format!("{family}_{suffix}");
@@ -101,6 +114,42 @@ fn enum_label(
         return hit.name.clone();
     }
     format!("#{ord}")
+}
+
+/// Selectable `(raw value, label)` pairs for an enum param: the override list, else the
+/// roster for a TYPE param, else `#n` placeholders.
+pub fn enum_choices(
+    t: &BlockParamTables,
+    family: &str,
+    slug: &str,
+    pid: u16,
+    is_type: bool,
+    count: u32,
+) -> Vec<(u16, String)> {
+    let over = t
+        .enum_overrides
+        .get(family)
+        .and_then(|m| m.get(&pid.to_string()));
+    if let Some(l) = over {
+        let v: Vec<_> = l
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(i, s)| (i as u16, s.clone())) // lists are short, well under u16
+            .collect();
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    if is_type && let Some(r) = t.rosters.get(slug) {
+        return r
+            .iter()
+            .filter_map(|e| Some((u16::try_from(e.value).ok()?, e.name.clone())))
+            .collect();
+    }
+    (0..count.min(u32::from(u16::MAX)) as u16) // clamped
+        .map(|i| (i, format!("#{i}")))
+        .collect()
 }
 
 struct Ctx<'a> {
@@ -144,7 +193,7 @@ impl Ctx<'_> {
                         e_label = Some(enum_label(t, family, &slug, p.param_id, is_type, raw));
                     }
                     Some(r) if r.display_max != r.display_min => {
-                        value = Some(raw_to_display(raw, r))
+                        value = Some(raw_to_display(r, raw))
                     }
                     _ => value = Some(f64::from(raw)),
                 }
@@ -284,6 +333,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn taper_round_trip_gift_of_tone_params() {
+        let cat = catalog::axe3();
+        let (mut n, mut worst) = (0, 0i32);
+        for b in decoded() {
+            for p in &b.params {
+                let Some(v) = p.value else { continue };
+                let Some(r) = cat.block_param_model.tables.ranges[&b.family].get(&p.param_id)
+                else {
+                    continue;
+                };
+                if r.kind.as_deref() != Some("float") || r.display_max == r.display_min {
+                    continue;
+                }
+                assert!(close(raw_to_display(r, p.raw), v), "{} fwd", p.name);
+                let back = display_to_raw(r, v);
+                let err = (i32::from(back) - i32::from(p.raw)).abs();
+                assert!(err <= 1, "{} raw {} back {back}", p.name, p.raw);
+                (n, worst) = (n + 1, worst.max(err));
+            }
+        }
+        assert!(n > 100, "only {n} params");
+        println!("taper round trip: {n} params, max raw error {worst}");
     }
 
     #[test]

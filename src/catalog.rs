@@ -12,7 +12,6 @@ pub enum Confidence {
     Roster,
 }
 
-#[allow(dead_code)] // fields used in Task 10 (block panel)
 #[derive(Debug, Clone, Deserialize)]
 pub struct EffectFamily {
     pub family: String,
@@ -23,7 +22,7 @@ pub struct EffectFamily {
     pub confidence: Confidence,
 }
 
-#[allow(dead_code)] // fields used in Task 10 (block panel)
+#[allow(dead_code)] // catalog fields not yet read by the UI
 #[derive(Debug, Clone, Deserialize)]
 pub struct ParamDef {
     pub family: String,
@@ -47,8 +46,8 @@ pub struct TableParam {
 }
 
 /// Upstream `Gen3TaperRow & { kind?, enumCount? }`, plus the device range extras.
-#[allow(dead_code)] // fields used in Task 10 (block panel)
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // scale/step/taper_points not yet read by the UI
 #[serde(rename_all = "camelCase")]
 pub struct RangeRow {
     pub display_min: f64,

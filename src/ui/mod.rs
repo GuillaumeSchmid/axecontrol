@@ -1,8 +1,13 @@
+mod block;
 mod grid;
 mod state;
 pub mod theme;
 mod topbar;
+mod transport;
+mod widgets;
 
+use crate::calibration::Calibration;
+use crate::catalog;
 use crate::device::fake::FakeLink;
 use crate::device::link::{Link, LinkError, MidirLink};
 use crate::device::worker::{self, Command, Event, MakeLink};
@@ -17,6 +22,9 @@ pub struct AxeApp {
     tx: Sender<Command>,
     rx: Receiver<Event>,
     name_buf: String,
+    transport: transport::TransportUi,
+    /// Task 11 loads this; empty means only verified families are writable.
+    calibration: Calibration,
 }
 
 /// `AXECONTROL_FAKE=<.syx>` runs against a fake unit; otherwise the first Fractal MIDI port.
@@ -51,6 +59,8 @@ impl AxeApp {
             tx,
             rx,
             name_buf: String::new(),
+            transport: Default::default(),
+            calibration: Default::default(),
         }
     }
 }
@@ -69,6 +79,8 @@ impl eframe::App for AxeApp {
                 self.state.connection = ConnState::Connecting;
             }
             ui.separator();
+            transport::show(ui, &mut self.state, &mut self.transport, &self.tx);
+            ui.separator();
             if let Some(eid) = grid::show(ui, &self.state) {
                 self.state.selected = Some(eid);
             }
@@ -78,6 +90,14 @@ impl eframe::App for AxeApp {
                     Some(eid) => format!("selected eid {eid}"),
                     None => "nothing selected".into(),
                 },
+            );
+            ui.separator();
+            block::show(
+                ui,
+                &mut self.state,
+                catalog::axe3(),
+                &self.calibration,
+                &self.tx,
             );
             if let Some(e) = &self.state.last_error {
                 ui.colored_label(theme::CORAL, e);
