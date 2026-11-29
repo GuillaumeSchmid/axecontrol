@@ -56,12 +56,16 @@ impl AxeApp {
 }
 
 impl eframe::App for AxeApp {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         while let Ok(ev) = self.rx.try_recv() {
             self.state.apply(ev);
         }
         eguidev::frame_scope(&self.devmcp, ui, "root", |ui| {
-            if topbar::show(ui, &self.state, &mut self.name_buf, &self.tx) {
+            if topbar::show(ui, &mut self.state, &mut self.name_buf, &self.tx) {
                 self.state.connection = ConnState::Connecting;
             }
             ui.separator();

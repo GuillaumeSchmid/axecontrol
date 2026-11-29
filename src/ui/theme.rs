@@ -30,6 +30,18 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     let mut v = egui::Visuals::dark();
+    let c = |h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
+    v.panel_fill = c(0x0d0f12);
+    v.window_fill = c(0x14171b);
+    v.extreme_bg_color = c(0x090b0e);
+    v.faint_bg_color = c(0x1a1e24);
+    v.widgets.noninteractive.bg_fill = c(0x14171b);
+    v.widgets.inactive.bg_fill = c(0x1a1e24);
+    v.widgets.inactive.weak_bg_fill = c(0x1a1e24);
+    v.widgets.hovered.bg_fill = c(0x242a32);
+    v.widgets.hovered.weak_bg_fill = c(0x242a32);
+    v.widgets.active.bg_fill = c(0x2c333d);
+    v.widgets.active.weak_bg_fill = c(0x2c333d);
     v.selection.bg_fill = ACCENT.linear_multiply(0.35);
     v.selection.stroke.color = ACCENT;
     v.hyperlink_color = ACCENT;

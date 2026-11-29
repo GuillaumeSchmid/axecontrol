@@ -3,16 +3,57 @@
 use super::state::{AppState, ConnState};
 use super::theme::AMBER;
 use crate::catalog;
+use crate::device::driver::PRESET_COUNT;
 use crate::device::worker::Command;
 use eguidev::DevUiExt;
 use std::sync::mpsc::Sender;
 
-const PRESETS: u16 = 512;
+#[derive(Debug, PartialEq, Eq)]
+enum NameEdit {
+    Commit,
+    Cancel,
+}
+
+/// Enter or focus moving elsewhere commits; Escape cancels; an unchanged name does nothing.
+fn name_edit_outcome(
+    lost_focus: bool,
+    enter: bool,
+    escape: bool,
+    changed: bool,
+) -> Option<NameEdit> {
+    if escape {
+        return Some(NameEdit::Cancel);
+    }
+    (lost_focus || enter)
+        .then_some(())
+        .filter(|_| changed)
+        .map(|_| NameEdit::Commit)
+}
+
+fn prev_preset(n: u16) -> u16 {
+    (n + PRESET_COUNT - 1) % PRESET_COUNT
+}
+
+/// Baseline like "32.6" as (major, minor).
+fn parse_baseline(s: &str) -> Option<(u8, u8)> {
+    let (a, b) = s.split_once('.')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+fn shows_catalog_badge(firmware: (u8, u8), baseline: &str) -> bool {
+    parse_baseline(baseline) != Some(firmware)
+}
 
 /// `name_buf` is the preset-name edit buffer (owned by the app).
 /// Returns true when Connect was pressed (the app shows "Connecting").
-pub fn show(ui: &mut egui::Ui, st: &AppState, name_buf: &mut String, tx: &Sender<Command>) -> bool {
+pub fn show(
+    ui: &mut egui::Ui,
+    st: &mut AppState,
+    name_buf: &mut String,
+    tx: &Sender<Command>,
+) -> bool {
     let mut connect = false;
+    let mut committed = None;
     ui.horizontal(|ui| {
         let (label, status) = match &st.connection {
             ConnState::Connected { .. } => ("Reconnect", "Connected".to_string()),
@@ -29,7 +70,7 @@ pub fn show(ui: &mut egui::Ui, st: &AppState, name_buf: &mut String, tx: &Sender
             let fw = format!("{}.{:02}", firmware.0, firmware.1);
             ui.dev_label("topbar.firmware", format!("fw {fw}"));
             let base = &catalog::axe3().firmware_baseline;
-            if &fw != base {
+            if shows_catalog_badge(*firmware, base) {
                 ui.dev_label(
                     "topbar.catalog_badge",
                     egui::RichText::new(format!("catalog {base}")).color(AMBER),
@@ -39,21 +80,87 @@ pub fn show(ui: &mut egui::Ui, st: &AppState, name_buf: &mut String, tx: &Sender
         ui.separator();
         if let Some((n, name)) = &st.preset {
             if ui.dev_button("topbar.preset_prev", "<").clicked() {
-                let _ = tx.send(Command::SelectPreset((n + PRESETS - 1) % PRESETS));
+                let _ = tx.send(Command::SelectPreset(prev_preset(*n)));
             }
             ui.dev_label("topbar.preset_number", format!("{n:03}"));
             if ui.dev_button("topbar.preset_next", ">").clicked() {
-                let _ = tx.send(Command::SelectPreset((n + 1) % PRESETS));
+                let _ = tx.send(Command::SelectPreset((n + 1) % PRESET_COUNT));
             }
             let r = ui.dev_text_edit("topbar.preset_name", name_buf);
-            // Enter or focus loss only, never per keystroke.
-            if r.lost_focus() && name_buf != name {
-                let _ = tx.send(Command::SetPresetName(name_buf.clone()));
-            }
-            if !r.has_focus() && !r.lost_focus() {
-                name_buf.clone_from(name);
+            // Never per keystroke: Enter or focus loss commits, Escape cancels.
+            let (enter, escape) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            let focused = r.has_focus() || r.lost_focus();
+            match name_edit_outcome(
+                r.lost_focus(),
+                enter && focused,
+                escape && focused,
+                name_buf != name,
+            ) {
+                Some(NameEdit::Commit) => {
+                    let _ = tx.send(Command::SetPresetName(name_buf.clone()));
+                    committed = Some(name_buf.clone());
+                }
+                Some(NameEdit::Cancel) => name_buf.clone_from(name),
+                None if !focused => name_buf.clone_from(name),
+                None => {}
             }
         }
     });
+    // Optimistic, so the field does not flash back before `Event::Preset` arrives.
+    if let (Some(name), Some((_, cur))) = (committed, st.preset.as_mut()) {
+        *cur = name;
+    }
     connect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_cancels() {
+        assert_eq!(
+            name_edit_outcome(true, false, true, true),
+            Some(NameEdit::Cancel)
+        );
+    }
+
+    #[test]
+    fn enter_commits() {
+        assert_eq!(
+            name_edit_outcome(true, true, false, true),
+            Some(NameEdit::Commit)
+        );
+        assert_eq!(
+            name_edit_outcome(false, true, false, true),
+            Some(NameEdit::Commit)
+        );
+    }
+
+    #[test]
+    fn focus_loss_commits_and_unchanged_does_nothing() {
+        assert_eq!(
+            name_edit_outcome(true, false, false, true),
+            Some(NameEdit::Commit)
+        );
+        assert_eq!(name_edit_outcome(true, true, false, false), None);
+        assert_eq!(name_edit_outcome(false, false, false, true), None);
+    }
+
+    #[test]
+    fn prev_on_zero_wraps_to_last_slot() {
+        assert_eq!(prev_preset(0), 1023);
+        assert_eq!(prev_preset(5), 4);
+    }
+
+    #[test]
+    fn badge_compares_numerically() {
+        assert!(!shows_catalog_badge((32, 6), "32.6"));
+        assert!(shows_catalog_badge((33, 1), "32.6"));
+    }
 }

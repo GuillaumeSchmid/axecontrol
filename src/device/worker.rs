@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Connect,
-    #[allow(dead_code)] // no UI caller yet; worker tests use it
+    #[allow(dead_code)] // no caller in M1 (Connect/Reconnect only); only worker tests send it
     Disconnect,
-    #[allow(dead_code)] // no UI caller yet; worker tests use it
+    #[allow(dead_code)] // no caller in M1; only worker tests send it
     Refresh,
     #[allow(dead_code)] // used in Task 10
     SetParam {

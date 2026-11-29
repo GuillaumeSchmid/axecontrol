@@ -23,7 +23,7 @@ const DUMP_QUIET: Duration = Duration::from_millis(180);
 const DUMP_ATTEMPTS: usize = 3;
 
 /// gen3.ts `presetCount`: 1024 stored slots on the Axe-Fx III.
-const PRESET_COUNT: u16 = 1024;
+pub const PRESET_COUNT: u16 = 1024;
 const SCENES: u8 = 8;
 /// axe-fx-iii/ranges.generated.ts CONTROLLERS_TEMPO displayMin/displayMax.
 const TEMPO_BPM: std::ops::RangeInclusive<u16> = 24..=250;
