@@ -32,7 +32,19 @@ impl Calibration {
     pub fn load_from(path: &Path) -> Self {
         match std::fs::read(path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                eprintln!("calibration: ignoring invalid {}: {e}", path.display());
+                // Keep the bad file aside so the next save cannot silently destroy it.
+                let bad = path.with_extension("json.bad");
+                match std::fs::rename(path, &bad) {
+                    Ok(()) => eprintln!(
+                        "calibration: invalid {} ({e}); moved to {}",
+                        path.display(),
+                        bad.display()
+                    ),
+                    Err(re) => eprintln!(
+                        "calibration: invalid {} ({e}); could not move it aside: {re}",
+                        path.display()
+                    ),
+                }
                 Self::default()
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
@@ -94,6 +106,11 @@ mod tests {
         let p = d.join("bad.json");
         std::fs::write(&p, b"{not json").unwrap();
         assert_eq!(Calibration::load_from(&p), Calibration::default());
+        assert!(!p.exists());
+        assert_eq!(
+            std::fs::read(p.with_extension("json.bad")).unwrap(),
+            b"{not json"
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 
