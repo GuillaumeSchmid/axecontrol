@@ -78,9 +78,27 @@ To regenerate the embedded catalog and golden decodes:
 cd upstream/forgefx-midi && npx tsx ../../tools/export-catalog/export.ts
 ```
 
-To update the catalog for another firmware, read the definitions from the unit
-(read-only queries; quit any other MIDI client, and note a power cycle may be needed
-in the rare case the unit stops answering), then rebuild the overlay:
+### Effect definitions per firmware
+
+The first time the app connects to a firmware it has no cache for, it reads the
+effect definitions from the unit (read-only queries, a few minutes). A banner at the
+top shows the progress and has a Cancel button; the block panel is read-only
+meanwhile, and edits made elsewhere run once the walk ends. The result is cached in
+
+```
+$XDG_DATA_HOME/axecontrol/catalog/axe3-<major>.<minor>.json
+```
+
+(`~/.local/share/axecontrol/catalog/axe3-33.02.json` by default), and later
+connections on that firmware read the cache and never walk again. Until a walk
+completes, the app uses the embedded catalog (32.6 tables, plus the 33.02 overlay on
+33.02). A cancelled or failed walk writes nothing and is retried on the next connect.
+If the unit stops answering mid-walk, the walk stops and the status bar says so;
+power-cycle the unit if it stays unresponsive. To force a new walk, delete the cache
+file. Fake mode (`AXECONTROL_FAKE`) never walks.
+
+The TypeScript walk the embedded overlay was built with stays as a developer
+reference (same read-only queries; quit any other MIDI client first):
 
 ```sh
 cd upstream/forgefx-midi

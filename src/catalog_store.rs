@@ -1,5 +1,4 @@
 //! Per-firmware walk cache: `$XDG_DATA_HOME/axecontrol/catalog/axe3-<major>.<minor:02>.json`.
-#![allow(dead_code)] // wired into the connect flow by the next task
 
 use crate::codec::axe3::MODEL;
 use crate::device::walk::WalkRecord;
@@ -26,10 +25,12 @@ pub fn path_for(firmware: (u8, u8)) -> Option<PathBuf> {
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".local/share"))
         })?;
-    Some(base.join(format!(
-        "axecontrol/catalog/axe3-{}.{:02}.json",
-        firmware.0, firmware.1
-    )))
+    Some(base.join("axecontrol/catalog").join(file_name(firmware)))
+}
+
+/// `axe3-<major>.<minor:02>.json`
+pub fn file_name(firmware: (u8, u8)) -> String {
+    format!("axe3-{}.{:02}.json", firmware.0, firmware.1)
 }
 
 fn no_home() {

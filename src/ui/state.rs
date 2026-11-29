@@ -38,6 +38,8 @@ pub struct AppState {
     pub last_error: Option<String>,
     /// Raw per (eid, channel, pid) as last read from the device; only `Event::Grid` fills it.
     pub last_read: BTreeMap<(u16, Option<u8>, u16), u16>,
+    /// `(blocks done, block count)` while the unit's definitions are being read.
+    pub walk: Option<(usize, usize)>,
 }
 
 impl Default for AppState {
@@ -56,6 +58,7 @@ impl Default for AppState {
             frames: VecDeque::new(),
             last_error: None,
             last_read: BTreeMap::new(),
+            walk: None,
         }
     }
 }
@@ -64,6 +67,20 @@ impl AppState {
     /// Writes are only sent, and echoed locally, while connected.
     pub fn is_connected(&self) -> bool {
         matches!(self.connection, ConnState::Connected { .. })
+    }
+
+    /// The banner shown while the definition walk runs.
+    pub fn walk_banner(&self) -> Option<String> {
+        let (done, n) = self.walk?;
+        let ConnState::Connected { firmware, .. } = &self.connection else {
+            return None;
+        };
+        Some(format!(
+            "Reading effect definitions from the unit (firmware {}.{:02}), block {}/{n} …",
+            firmware.0,
+            firmware.1,
+            (done + 1).min(n)
+        ))
     }
 
     /// A type change was sent: the block's params mean nothing until the re-read.
@@ -161,11 +178,13 @@ impl AppState {
                     firmware,
                 };
                 self.last_error = None;
+                self.walk = None;
             }
             // The last grid stays on screen so the layout survives a cable pull.
             Event::Disconnected(why) => {
                 self.connection = ConnState::Disconnected(why);
                 self.tuner_closed(); // the worker dropped it
+                self.walk = None;
             }
             Event::Preset { number, name } => self.preset = Some((number, name)),
             Event::Grid { body, blocks } => {
@@ -186,6 +205,16 @@ impl AppState {
             Event::TunerHz(hz) => self.tuner_hz = Some(hz),
             Event::ParamAck { .. } => {}
             Event::Error(e) => self.last_error = Some(e),
+            Event::WalkProgress { index, count, .. } => self.walk = Some((index, count)),
+            Event::CatalogReady { walked, .. } => {
+                if walked {
+                    self.walk = None;
+                }
+            }
+            Event::WalkFailed(e) => {
+                self.walk = None;
+                self.last_error = Some(e);
+            }
             Event::Frame { dir, at, bytes } => {
                 if self.frames.len() == FRAME_CAP {
                     self.frames.pop_front();
@@ -344,6 +373,53 @@ mod tests {
         });
         assert_eq!(s.reset_target(58, Some(0), 3), Some(2000));
         assert_eq!(s.reset_target(58, Some(0), 4), None);
+    }
+
+    #[test]
+    fn walk_banner_tracks_progress() {
+        let mut s = AppState::default();
+        s.apply(Event::Connected {
+            port: "p".into(),
+            model: 0x10,
+            firmware: (33, 2),
+        });
+        assert_eq!(s.walk_banner(), None);
+        s.apply(Event::WalkProgress {
+            index: 0,
+            count: 166,
+            records: 0,
+        });
+        assert_eq!(
+            s.walk_banner().unwrap(),
+            "Reading effect definitions from the unit (firmware 33.02), block 1/166 …"
+        );
+        s.apply(Event::WalkProgress {
+            index: 166,
+            count: 166,
+            records: 3000,
+        });
+        assert!(s.walk_banner().unwrap().ends_with("block 166/166 …"));
+        s.apply(Event::CatalogReady {
+            firmware: (33, 2),
+            walked: false,
+        });
+        assert!(
+            s.walk.is_some(),
+            "the fallback notice does not end the walk"
+        );
+        s.apply(Event::WalkFailed("unit stopped answering".into()));
+        assert_eq!(s.walk_banner(), None);
+        assert_eq!(s.last_error.as_deref(), Some("unit stopped answering"));
+        s.apply(Event::WalkProgress {
+            index: 3,
+            count: 166,
+            records: 9,
+        });
+        s.apply(Event::CatalogReady {
+            firmware: (33, 2),
+            walked: true,
+        });
+        assert_eq!(s.walk, None);
     }
 
     #[test]

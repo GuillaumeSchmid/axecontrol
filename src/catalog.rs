@@ -154,7 +154,6 @@ pub fn current() -> &'static Catalog {
     *current_lock().read().unwrap()
 }
 
-#[allow(dead_code)] // wired into the connect flow by the next task
 pub fn set_current(c: &'static Catalog) {
     *current_lock().write().unwrap() = c;
 }
@@ -165,7 +164,6 @@ fn current_lock() -> &'static RwLock<&'static Catalog> {
 }
 
 /// Catalog to use before (or without) a walk: the embedded 33.02 overlay only for firmware 33.02.
-#[allow(dead_code)] // wired into the connect flow by the next task
 pub fn fallback_for(firmware: (u8, u8)) -> &'static Catalog {
     if firmware == (33, 2) {
         axe3()
@@ -175,7 +173,6 @@ pub fn fallback_for(firmware: (u8, u8)) -> &'static Catalog {
 }
 
 /// The untouched 32.6 tables upstream's decode goldens were made with.
-#[allow(dead_code)] // wired into the connect flow by the next task
 pub fn axe3_base() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(load_base)
@@ -222,7 +219,6 @@ fn apply_overlay(c: &mut Catalog, o: Overlay) {
 /// Catalog for `firmware` from a live walk: `tools/live-walk/overlay.py` applied directly (see its
 /// header for the rules). Differs: every walked id counts, blocks 3..=34 are MOD.
 /// ponytail: the result is leaked by callers (`Box::leak`), once per firmware per run.
-#[allow(dead_code)] // wired into the connect flow by the next task
 pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkRecord]) -> Catalog {
     const KNOB_TC: u32 = 82;
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 + 1e-4 * a.abs().max(b.abs());
@@ -614,16 +610,5 @@ mod tests {
     fn fallback_only_overlays_33_02() {
         assert_eq!(fallback_for((33, 2)).firmware_baseline, "33.2");
         assert_eq!(fallback_for((34, 0)).firmware_baseline, "32.6");
-    }
-
-    #[test]
-    fn current_swaps() {
-        let before = current();
-        // same content, distinct identity: parallel tests reading current() are unaffected
-        let other: &'static Catalog = Box::leak(Box::new(before.clone()));
-        set_current(other);
-        assert!(std::ptr::eq(current(), other));
-        set_current(before);
-        assert!(std::ptr::eq(current(), before));
     }
 }

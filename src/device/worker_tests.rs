@@ -4,7 +4,7 @@ use super::*;
 use crate::codec::axe3;
 use crate::device::fake::FakeLink;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const T: Duration = Duration::from_secs(1);
@@ -21,6 +21,8 @@ struct TestLink {
     mute: Arc<AtomicBool>,
     /// Drop only tuner polls (a unit busy with the tuner page, otherwise alive).
     mute_tuner: Arc<AtomicBool>,
+    /// Definition-walk queries still answered (0: none, as FakeLink).
+    walk_budget: Arc<AtomicUsize>,
 }
 
 impl TestLink {
@@ -32,7 +34,40 @@ impl TestLink {
             broadcast_on_tempo: Default::default(),
             mute: Default::default(),
             mute_tuner: Default::default(),
+            walk_budget: Default::default(),
         }
+    }
+
+    /// A unit that also answers the definition walk: one float param per block.
+    fn walking() -> Self {
+        let l = Self::new();
+        l.walk_budget.store(usize::MAX, Ordering::SeqCst);
+        l
+    }
+}
+
+/// A fn 0x01 self-describe query (definition, enum label, value view), never a write.
+fn is_walk_query(f: &[u8]) -> bool {
+    f.len() == 23 && f[5] == 0x01 && matches!(f[6], 0x1c | 0x1f | 0x00) && f[7] == 0
+}
+
+fn is_def_query(f: &[u8]) -> bool {
+    is_walk_query(f) && f[6] == 0x1c
+}
+
+fn walk_reply(f: &[u8]) -> Vec<u8> {
+    use crate::codec::sysex::decode14;
+    use crate::device::walk::tests::{def_raw, reply};
+    let (view, block, param) = (f[6], decode14(f[8], f[9]), decode14(f[10], f[11]));
+    match (view, param) {
+        (0x1c, 0) => reply(
+            0x1c,
+            block,
+            0,
+            &def_raw(u32::from(block) + 1, 0.0, 10.0, true),
+        ),
+        (0x1c, _) => reply(0x1c, block, param, &[]),
+        _ => reply(view, block, param, b"1.0 dB\0"),
     }
 }
 
@@ -43,6 +78,15 @@ impl Link for TestLink {
         }
         if self.broadcast_on_tempo.load(Ordering::SeqCst) && frame == axe3::build_get_tempo() {
             self.inject.lock().unwrap().push_back(broadcast());
+        }
+        if is_walk_query(frame) {
+            let left = self.walk_budget.load(Ordering::SeqCst);
+            self.walk_budget
+                .store(left.saturating_sub(1), Ordering::SeqCst);
+            if left > 0 {
+                self.inject.lock().unwrap().push_back(walk_reply(frame));
+            }
+            return self.fake.send(frame); // recorded; FakeLink answers it nothing
         }
         if self.mute.load(Ordering::SeqCst)
             || (self.mute_tuner.load(Ordering::SeqCst) && frame == axe3::build_tuner_poll())
@@ -75,15 +119,30 @@ fn timing() -> Timing {
         max_wait: Duration::from_secs(3600),
         settle: Duration::from_millis(40),
         dead_after: 3,
+        walk: WalkTiming {
+            pace: Duration::ZERO,
+            // a walk lasts a little (166 blocks): commands sent mid-walk land mid-walk
+            block_pause: Duration::from_millis(1),
+            timeout: Duration::from_millis(20),
+        },
     }
 }
 
 fn start(link: &TestLink, timing: Timing) -> (Sender<Command>, Receiver<Event>) {
+    start_store(link, timing, Store::Off)
+}
+
+fn start_store(
+    link: &TestLink,
+    timing: Timing,
+    store: Store,
+) -> (Sender<Command>, Receiver<Event>) {
     let l = link.clone();
     spawn_with(
         Box::new(move || Ok(Box::new(l.clone()))),
         Arc::new(|| {}),
         timing,
+        store,
     )
 }
 
@@ -120,6 +179,13 @@ fn worker_connects_and_emits_grid() {
             ..
         }
     ));
+    assert_eq!(
+        rx.recv_timeout(T).unwrap(),
+        Event::CatalogReady {
+            firmware: (33, 1),
+            walked: false
+        }
+    );
     assert!(matches!(
         rx.recv_timeout(T).unwrap(),
         Event::Preset { number: 0, .. }
@@ -135,7 +201,10 @@ fn start_prefilled(link: &TestLink, cmds: Vec<Command>) -> (Sender<Command>, Rec
     }
     let l = link.clone();
     let make: MakeLink = Box::new(move || Ok(Box::new(l.clone())));
-    (tx, super::start(cmd_rx, make, Arc::new(|| {}), timing()))
+    (
+        tx,
+        super::start(cmd_rx, make, Arc::new(|| {}), timing(), Store::Off),
+    )
 }
 
 fn sp(eid: u16, pid: u16, value: u16) -> Command {
@@ -271,6 +340,7 @@ fn worker_reports_poll_failures_after_three() {
         Box::new(|| Err(LinkError::Closed)),
         Arc::new(|| {}),
         timing(),
+        Store::Off,
     );
     // not a timeout: timeouts in a row are a disconnect (see silent_unit_reads_as_disconnected)
     let fail = || Err::<u16, _>(DriverError::InvalidArgument("x"));
@@ -288,7 +358,6 @@ fn worker_reports_poll_failures_after_three() {
 
 #[test]
 fn worker_repaints_for_capture_frames() {
-    use std::sync::atomic::AtomicUsize;
     let link = TestLink::new();
     let n = Arc::new(AtomicUsize::new(0));
     let n2 = n.clone();
@@ -302,6 +371,7 @@ fn worker_repaints_for_capture_frames() {
             n2.fetch_add(1, Ordering::SeqCst);
         }),
         timing(),
+        Store::Off,
     );
     tx.send(Command::Capture(true)).unwrap();
     tx.send(Command::Connect).unwrap();
@@ -596,7 +666,10 @@ fn missed_tuner_replies_do_not_disconnect() {
     // well past 3 tuner timeouts (300 ms each)
     let end = Instant::now() + Duration::from_millis(1600);
     while let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        assert!(!matches!(e, Event::Disconnected(_)), "tuner timeouts dropped the unit");
+        assert!(
+            !matches!(e, Event::Disconnected(_)),
+            "tuner timeouts dropped the unit"
+        );
     }
     link.mute_tuner.store(false, Ordering::SeqCst);
     wait(&rx, |e| matches!(e, Event::TunerHz(_)).then_some(()));
@@ -614,4 +687,133 @@ fn worker_closes_the_tuner_on_shutdown() {
         link.fake.sent().last(),
         Some(&axe3::build_tuner_page_close())
     );
+}
+
+// --- definition walk ---------------------------------------------------------------------
+
+fn store_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("axecontrol-walk-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// Next event matching `pick`, waiting long enough for a whole test walk.
+fn wait_walk<R>(rx: &Receiver<Event>, mut pick: impl FnMut(&Event) -> Option<R>) -> R {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let e = rx.recv_timeout(left).expect("event expected");
+        if let Some(r) = pick(&e) {
+            return r;
+        }
+    }
+}
+
+fn walked(e: &Event) -> Option<()> {
+    matches!(e, Event::CatalogReady { walked: true, .. }).then_some(())
+}
+
+fn walk_failed(e: &Event) -> Option<String> {
+    match e {
+        Event::CatalogReady { walked: true, .. } => panic!("the walk must not complete"),
+        Event::WalkFailed(m) => Some(m.clone()),
+        _ => None,
+    }
+}
+
+fn started(e: &Event) -> Option<()> {
+    matches!(e, Event::WalkProgress { index: 1.., .. }).then_some(())
+}
+
+#[test]
+fn connect_walks_only_without_cache() {
+    let dir = store_dir("once");
+    let file = dir.join("axe3-33.01.json");
+    let link = TestLink::walking();
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
+    tx.send(Command::Connect).unwrap();
+    wait(&rx, |e| {
+        (*e == Event::CatalogReady {
+            firmware: (33, 1),
+            walked: false,
+        })
+        .then_some(())
+    });
+    wait_walk(&rx, walked);
+    assert!(file.exists(), "the walk is cached");
+    wait(&rx, is_grid); // re-read with the walked catalog
+    assert!(link.fake.sent().iter().any(|f| is_def_query(f)));
+    drop(tx);
+
+    let again = TestLink::walking();
+    let (tx, rx) = start_store(&again, timing(), Store::Dir(dir));
+    tx.send(Command::Connect).unwrap();
+    wait(&rx, is_grid);
+    while let Ok(e) = rx.recv_timeout(Duration::from_millis(200)) {
+        assert!(!matches!(e, Event::WalkProgress { .. }), "walked again");
+    }
+    assert!(
+        !again.fake.sent().iter().any(|f| is_def_query(f)),
+        "no definition query with a cache"
+    );
+}
+
+#[test]
+fn walk_aborts_on_timeout_and_writes_nothing() {
+    let dir = store_dir("timeout");
+    let link = TestLink::walking();
+    link.walk_budget.store(100, Ordering::SeqCst);
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
+    tx.send(Command::Connect).unwrap();
+    assert_eq!(
+        wait_walk(&rx, walk_failed),
+        "unit stopped answering; power-cycle it if it stays unresponsive"
+    );
+    assert!(!dir.join("axe3-33.01.json").exists());
+    let n = link.fake.sent().iter().filter(|f| is_walk_query(f)).count();
+    assert_eq!(n, 101, "the walk stops at the first unanswered query");
+    tx.send(Command::Refresh).unwrap(); // still usable on the fallback catalog
+    wait(&rx, is_grid);
+}
+
+#[test]
+fn commands_wait_during_walk() {
+    let dir = store_dir("wait");
+    let link = TestLink::walking();
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(dir));
+    tx.send(Command::Connect).unwrap();
+    wait_walk(&rx, started);
+    tx.send(sp(66, 1, 1234)).unwrap();
+    let mut progress_after = 0;
+    wait_walk(&rx, |e| {
+        if let Event::ParamAck { .. } = e {
+            panic!("the write ran before the walk ended");
+        }
+        progress_after += usize::from(matches!(e, Event::WalkProgress { .. }));
+        walked(e)
+    });
+    assert!(progress_after > 0, "the write was sent mid-walk");
+    wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
+    let sent = link.fake.sent();
+    let write = axe3::build_set_param(66, 1, 1234);
+    let at = sent.iter().position(|f| *f == write).expect("write sent");
+    let last_query = sent.iter().rposition(|f| is_walk_query(f)).unwrap();
+    assert!(at > last_query, "a write was interleaved into the walk");
+}
+
+#[test]
+fn cancel_walk_keeps_fallback() {
+    let dir = store_dir("cancel");
+    let link = TestLink::walking();
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
+    tx.send(Command::Connect).unwrap();
+    wait_walk(&rx, started);
+    tx.send(Command::CancelWalk).unwrap();
+    let m = wait_walk(&rx, walk_failed);
+    assert!(m.contains("cancelled"), "{m}");
+    assert!(!dir.join("axe3-33.01.json").exists());
+    let n = link.fake.sent().iter().filter(|f| is_def_query(f)).count();
+    assert!(n < 166 * 33, "the walk stopped early ({n} queries)");
+    tx.send(Command::Refresh).unwrap();
+    wait(&rx, is_grid);
 }

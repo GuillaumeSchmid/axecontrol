@@ -4,12 +4,14 @@
 //! and drivers/registryCore.ts (identify, firmware, tuner poll timings).
 
 use super::link::{Dir, Link, LinkError, Request, request};
+use super::walk::{self, WalkError, WalkPlan, WalkProgress, WalkRecord, WalkTiming};
 use crate::calibration::Calibration;
 use crate::catalog::Catalog;
 use crate::codec::block_params::{DecodedBlock, read_block_params, type_param_for};
 use crate::codec::body::{PresetBody, decode_body};
 use crate::codec::{DecodeError, axe3, preset, sysex};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// USB link timings (gen3.ts / registryCore.ts).
@@ -130,6 +132,61 @@ impl Axe3Driver {
             tap: None,
             saw_broadcast: false,
         }
+    }
+
+    /// Decode with `cat` from now on (the catalog walked from, or cached for, this firmware).
+    pub fn set_catalog(&mut self, cat: &'static Catalog) {
+        self.cat = cat;
+    }
+
+    /// Run the definition walk over this link. The tap sees every frame; `before_send` runs
+    /// before each query goes out (the worker reads its commands there, so a cancel lands
+    /// between queries).
+    pub fn walk_definitions(
+        &mut self,
+        plan: &WalkPlan,
+        progress: &mut dyn FnMut(&WalkProgress),
+        cancel: &AtomicBool,
+        timing: WalkTiming,
+        before_send: &mut (dyn FnMut() + Send),
+    ) -> std::result::Result<Vec<WalkRecord>, WalkError> {
+        struct Tapped<'a> {
+            link: &'a mut dyn Link,
+            tap: Option<&'a mut Tap>,
+            before_send: &'a mut (dyn FnMut() + Send),
+            saw_broadcast: bool,
+        }
+        impl Link for Tapped<'_> {
+            fn send(&mut self, frame: &[u8]) -> std::result::Result<(), LinkError> {
+                (self.before_send)();
+                if let Some(t) = self.tap.as_mut() {
+                    t(Dir::Tx, frame);
+                }
+                self.link.send(frame)
+            }
+            fn recv(
+                &mut self,
+                timeout: Duration,
+            ) -> std::result::Result<Option<Vec<u8>>, LinkError> {
+                let f = self.link.recv(timeout)?;
+                if let Some(f) = f.as_ref() {
+                    self.saw_broadcast |= axe3::is_state_broadcast(f);
+                    if let Some(t) = self.tap.as_mut() {
+                        t(Dir::Rx, f);
+                    }
+                }
+                Ok(f)
+            }
+        }
+        let mut link = Tapped {
+            link: self.link.as_mut(),
+            tap: self.tap.as_mut(),
+            before_send,
+            saw_broadcast: false,
+        };
+        let out = walk::walk(&mut link, plan, progress, cancel, timing);
+        self.saw_broadcast |= link.saw_broadcast;
+        out
     }
 
     pub fn set_calibration(&mut self, calibration: Calibration) {
@@ -503,6 +560,40 @@ mod tests {
                 (Dir::Rx, reply),
                 (Dir::Tx, axe3::build_tempo_tap()),
             ]
+        );
+    }
+
+    #[test]
+    fn walk_frames_reach_the_tap() {
+        use std::sync::{Arc, Mutex};
+        let fake = FakeLink::scripted(vec![]); // answers nothing: the first query times out
+        let mut d = driver(&fake);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = log.clone();
+        d.set_tap(Some(Box::new(move |dir, f: &[u8]| {
+            l.lock().unwrap().push((dir, f.to_vec()))
+        })));
+        let mut hooks = 0;
+        let timing = WalkTiming {
+            pace: Duration::ZERO,
+            block_pause: Duration::ZERO,
+            timeout: Duration::from_millis(5),
+        };
+        let r = d.walk_definitions(
+            &walk::axe3_plan(catalog::axe3_base()),
+            &mut |_| {},
+            &AtomicBool::new(false),
+            timing,
+            &mut || hooks += 1,
+        );
+        assert!(
+            matches!(r, Err(WalkError::Timeout { block: 1, param: 0 })),
+            "{r:?}"
+        );
+        assert_eq!(hooks, 1);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![(Dir::Tx, fake.sent()[0].clone())]
         );
     }
 

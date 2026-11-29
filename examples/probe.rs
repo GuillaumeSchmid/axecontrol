@@ -9,6 +9,8 @@
 mod calibration;
 #[path = "../src/catalog.rs"]
 mod catalog;
+#[path = "../src/catalog_store.rs"]
+mod catalog_store;
 #[path = "../src/codec/mod.rs"]
 mod codec;
 #[path = "../src/device/mod.rs"]

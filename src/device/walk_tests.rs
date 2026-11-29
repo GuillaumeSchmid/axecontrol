@@ -198,7 +198,7 @@ fn replay_controllers_2_extended() {
 }
 
 /// A self-describe reply frame (`inner` header + septet stream of `raw`).
-fn reply(view: u8, block: u16, param: u16, raw: &[u8]) -> Vec<u8> {
+pub(crate) fn reply(view: u8, block: u16, param: u16, raw: &[u8]) -> Vec<u8> {
     let cnt = raw.len() as u16;
     let mut inner = vec![
         view,
@@ -226,7 +226,7 @@ enum Ans {
     Truncated,
 }
 
-fn def_raw(id: u32, min: f32, max: f32, body: bool) -> Vec<u8> {
+pub(crate) fn def_raw(id: u32, min: f32, max: f32, body: bool) -> Vec<u8> {
     let mut raw = Vec::new();
     raw.extend(id.to_le_bytes());
     raw.extend(if body { 0x20u32 } else { 0 }.to_le_bytes());

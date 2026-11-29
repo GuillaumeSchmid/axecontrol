@@ -4,11 +4,14 @@
 
 use super::driver::{Axe3Driver, DriverError};
 use super::link::{Dir, Link, LinkError};
+use super::walk::{self, WalkError, WalkRecord, WalkTiming};
 use crate::calibration::Calibration;
-use crate::catalog;
+use crate::catalog::{self, Catalog};
+use crate::catalog_store;
 use crate::codec::block_params::DecodedBlock;
 use crate::codec::body::PresetBody;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -47,6 +50,8 @@ pub enum Command {
     Capture(bool),
     /// Replace the writable-override set; applied now and after every reconnect.
     SetCalibration(Calibration),
+    /// Stop a running definition walk (between queries); nothing is written.
+    CancelWalk,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +81,20 @@ pub enum Event {
         value: u16,
     },
     Error(String),
+    /// The definition walk finished block `index` of `count` (0: it is starting).
+    WalkProgress {
+        index: usize,
+        count: usize,
+        records: usize,
+    },
+    /// The catalog for `firmware` is in place: from the cache or the fallback (`walked: false`),
+    /// or just walked from the unit.
+    CatalogReady {
+        firmware: (u8, u8),
+        walked: bool,
+    },
+    /// The walk was cancelled or failed; the fallback catalog stays, nothing was written.
+    WalkFailed(String),
     Frame {
         dir: Dir,
         at: Instant,
@@ -104,6 +123,7 @@ pub(crate) struct Timing {
     pub settle: Duration,
     /// This many poll timeouts in a row mean the unit is gone (ALSA may keep a dead port open).
     pub dead_after: u8,
+    pub walk: WalkTiming,
 }
 
 impl Default for Timing {
@@ -116,21 +136,60 @@ impl Default for Timing {
             max_wait: Duration::from_millis(500),
             settle: Duration::from_millis(400),
             dead_after: 3,
+            walk: WalkTiming::default(),
         }
     }
 }
 
-pub fn spawn(make_link: MakeLink, repaint: Repaint) -> (Sender<Command>, Receiver<Event>) {
-    spawn_with(make_link, repaint, Timing::default())
+/// Where walked catalogs are cached.
+#[derive(Clone)]
+pub enum Store {
+    /// Never load a cache nor walk (fake mode: FakeLink answers no walk queries).
+    Off,
+    /// `catalog_store::path_for`.
+    Default,
+    #[cfg(test)]
+    Dir(std::path::PathBuf),
+}
+
+impl Store {
+    fn load(&self, fw: (u8, u8)) -> Option<Vec<WalkRecord>> {
+        match self {
+            Store::Off => None,
+            Store::Default => catalog_store::load(fw),
+            #[cfg(test)]
+            Store::Dir(d) => catalog_store::load_from(&d.join(catalog_store::file_name(fw)), fw),
+        }
+    }
+
+    fn save(&self, fw: (u8, u8), records: &[WalkRecord]) -> std::io::Result<()> {
+        match self {
+            Store::Off => Ok(()),
+            Store::Default => catalog_store::save(fw, records),
+            #[cfg(test)]
+            Store::Dir(d) => {
+                catalog_store::save_to(&d.join(catalog_store::file_name(fw)), fw, records)
+            }
+        }
+    }
+}
+
+pub fn spawn(
+    make_link: MakeLink,
+    repaint: Repaint,
+    store: Store,
+) -> (Sender<Command>, Receiver<Event>) {
+    spawn_with(make_link, repaint, Timing::default(), store)
 }
 
 pub(crate) fn spawn_with(
     make_link: MakeLink,
     repaint: Repaint,
     timing: Timing,
+    store: Store,
 ) -> (Sender<Command>, Receiver<Event>) {
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    (cmd_tx, start(cmd_rx, make_link, repaint, timing))
+    (cmd_tx, start(cmd_rx, make_link, repaint, timing, store))
 }
 
 /// Start the worker on an existing command channel (tests pre-fill it).
@@ -139,12 +198,16 @@ pub(crate) fn start(
     make_link: MakeLink,
     repaint: Repaint,
     timing: Timing,
+    store: Store,
 ) -> Receiver<Event> {
     let (ev_tx, ev_rx) = mpsc::channel();
-    let w = Worker::new(cmd_rx, ev_tx, make_link, repaint, timing);
+    let w = Worker::new(cmd_rx, ev_tx, make_link, repaint, timing, store);
     std::thread::spawn(move || w.run());
     ev_rx
 }
+
+/// What the user is told when the unit goes quiet mid-walk.
+const WALK_SILENT: &str = "unit stopped answering; power-cycle it if it stays unresponsive";
 
 struct Worker {
     cmd_rx: Receiver<Command>,
@@ -152,6 +215,11 @@ struct Worker {
     repaint: Repaint,
     make_link: MakeLink,
     timing: Timing,
+    store: Store,
+    /// The catalog last built from walk records, by firmware (built and leaked once per run).
+    built: Option<((u8, u8), &'static Catalog)>,
+    /// Commands that arrived during a walk; they run once it ends.
+    queued: Vec<Command>,
     drv: Option<Axe3Driver>,
     capture: bool,
     calibration: Calibration,
@@ -214,6 +282,7 @@ impl Worker {
         make_link: MakeLink,
         repaint: Repaint,
         timing: Timing,
+        store: Store,
     ) -> Self {
         let now = Instant::now();
         Worker {
@@ -222,6 +291,9 @@ impl Worker {
             repaint,
             make_link,
             timing,
+            store,
+            built: None,
+            queued: Vec::new(),
             drv: None,
             capture: false,
             calibration: Calibration::default(),
@@ -253,8 +325,8 @@ impl Worker {
 
     fn serve(&mut self) {
         while self.alive {
-            let mut batch = Vec::new();
-            if self.drv.is_none() {
+            let mut batch = std::mem::take(&mut self.queued);
+            if self.drv.is_none() && batch.is_empty() {
                 match self.cmd_rx.recv() {
                     Ok(c) => batch.push(c),
                     Err(_) => return,
@@ -404,6 +476,123 @@ impl Worker {
             model,
             firmware,
         });
+        let cached = self.store.load(firmware);
+        let cat = match &cached {
+            Some(records) => self.build(firmware, records),
+            None => catalog::fallback_for(firmware),
+        };
+        self.use_catalog(cat);
+        self.emit(Event::CatalogReady {
+            firmware,
+            walked: false,
+        });
+        self.reread();
+        if cached.is_none() && !matches!(self.store, Store::Off) && self.drv.is_some() {
+            self.walk(firmware);
+        }
+    }
+
+    fn build(&mut self, firmware: (u8, u8), records: &[WalkRecord]) -> &'static Catalog {
+        match self.built {
+            Some((fw, c)) if fw == firmware => c,
+            _ => {
+                // ponytail: leaked, once per firmware per run (a reconnect reuses it).
+                let c: &'static Catalog = Box::leak(Box::new(catalog::catalog_from_walk(
+                    catalog::axe3_base(),
+                    firmware,
+                    records,
+                )));
+                self.built = Some((firmware, c));
+                c
+            }
+        }
+    }
+
+    fn use_catalog(&mut self, cat: &'static Catalog) {
+        catalog::set_current(cat);
+        if let Some(d) = self.drv.as_mut() {
+            d.set_catalog(cat);
+        }
+    }
+
+    /// Read the unit's definitions (no cache for this firmware yet). Polls pause; commands
+    /// queue and run after it; `CancelWalk` stops it between queries.
+    fn walk(&mut self, firmware: (u8, u8)) {
+        let plan = walk::axe3_plan(catalog::axe3_base());
+        let count = plan.blocks.len();
+        self.emit(Event::WalkProgress {
+            index: 0,
+            count,
+            records: 0,
+        });
+        let cancel_flag = AtomicBool::new(false);
+        let cancel = &cancel_flag;
+        let mut queued = Vec::new();
+        let q = &mut queued;
+        let (ev_tx, repaint, timing) = (self.ev_tx.clone(), self.repaint.clone(), self.timing.walk);
+        let rx = &mut self.cmd_rx;
+        // `move`: holds `&mut Receiver`, which is Send (a shared `&Receiver` is not).
+        let mut before_send = move || {
+            loop {
+                match rx.try_recv() {
+                    Ok(Command::CancelWalk) => cancel.store(true, Ordering::SeqCst),
+                    Ok(c) => {
+                        // A (re)connect or disconnect supersedes the walk.
+                        if matches!(c, Command::Connect | Command::Disconnect) {
+                            cancel.store(true, Ordering::SeqCst);
+                        }
+                        q.push(c);
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        cancel.store(true, Ordering::SeqCst); // the app is closing
+                        break;
+                    }
+                }
+            }
+        };
+        let mut progress = |p: &walk::WalkProgress| {
+            let e = Event::WalkProgress {
+                index: p.index,
+                count: p.count,
+                records: p.records,
+            };
+            if ev_tx.send(e).is_err() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            repaint();
+        };
+        let Some(d) = self.drv.as_mut() else { return };
+        let r = d.walk_definitions(&plan, &mut progress, cancel, timing, &mut before_send);
+        self.queued = queued;
+        self.note_broadcast();
+        let records = match r {
+            Ok(r) if !r.is_empty() => r,
+            Ok(_) => return self.emit(Event::WalkFailed("the unit listed no definitions".into())),
+            Err(WalkError::Link(e)) => return self.drop_device(e.to_string()),
+            Err(WalkError::NotAlive { .. } | WalkError::Timeout { .. }) => {
+                return self.emit(Event::WalkFailed(WALK_SILENT.into()));
+            }
+            Err(e) => {
+                return self.emit(Event::WalkFailed(format!(
+                    "{e}; keeping the built-in catalog"
+                )));
+            }
+        };
+        self.silent_polls = 0;
+        if let Err(e) = self.store.save(firmware, &records) {
+            // The walk is still good for this session; the next connect walks again.
+            self.emit(Event::Error(format!(
+                "could not save the catalog cache: {e}"
+            )));
+        }
+        self.built = None; // fresh records (the cache may have been deleted to force this walk)
+        let cat = self.build(firmware, &records);
+        self.use_catalog(cat);
+        self.emit(Event::CatalogReady {
+            firmware,
+            walked: true,
+        });
         self.reread();
     }
 
@@ -423,6 +612,7 @@ impl Worker {
     fn exec(&mut self, c: Command) {
         match c {
             Command::Connect => return self.connect(),
+            Command::CancelWalk => return, // no walk running
             Command::Capture(on) => {
                 self.capture = on;
                 return self.apply_tap();
@@ -503,7 +693,8 @@ impl Worker {
             Command::Connect
             | Command::Disconnect
             | Command::Capture(_)
-            | Command::SetCalibration(_) => unreachable!(),
+            | Command::SetCalibration(_)
+            | Command::CancelWalk => unreachable!(),
         }
     }
 

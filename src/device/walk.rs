@@ -672,4 +672,4 @@ pub fn walk(
 
 #[cfg(test)]
 #[path = "walk_tests.rs"]
-mod tests;
+pub(crate) mod tests;

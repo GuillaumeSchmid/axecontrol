@@ -49,7 +49,13 @@ impl AxeApp {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let (tx, rx) = worker::spawn(make_link(), repaint);
+        // Fake mode never walks: FakeLink answers no definition queries.
+        let store = if std::env::var_os("AXECONTROL_FAKE").is_some() {
+            worker::Store::Off
+        } else {
+            worker::Store::Default
+        };
+        let (tx, rx) = worker::spawn(make_link(), repaint, store);
         // Connecting only reads (identify, preset dump).
         let _ = tx.send(Command::Connect);
         let calibration = Calibration::load();
@@ -99,6 +105,16 @@ impl eframe::App for AxeApp {
                     ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
                 });
             }
+            if let Some(text) = self.state.walk_banner() {
+                egui::Panel::top("walk_banner").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.dev_label("walk.banner", egui::RichText::new(text).color(theme::AMBER));
+                        if ui.dev_button("walk.cancel", "Cancel").clicked() {
+                            let _ = self.tx.send(Command::CancelWalk);
+                        }
+                    });
+                });
+            }
             // Side panels first; everything else goes in the central panel, which takes
             // only the remaining rect and clips to it, so nothing draws or reacts under them.
             capture::show(
@@ -141,12 +157,15 @@ impl AxeApp {
             );
         });
         ui.separator();
-        block::show(
-            ui,
-            &mut self.state,
-            catalog::current(),
-            &self.calibration,
-            &self.tx,
-        );
+        // Read-only while the walk runs: edits would only queue behind it.
+        ui.add_enabled_ui(self.state.walk.is_none(), |ui| {
+            block::show(
+                ui,
+                &mut self.state,
+                catalog::current(),
+                &self.calibration,
+                &self.tx,
+            )
+        });
     }
 }
