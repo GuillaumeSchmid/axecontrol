@@ -36,7 +36,8 @@ def scales(rows, tc):
 def new_scale(fam, tc):
     """Scale for a new float id (same rule as catalog.rs `new_scale`): the most common scale of
     the family's base rows with this typecode (ties: the smaller), else the one scale every
-    family's rows with it share, else 1."""
+    family's rows with it share, else 1. The app takes a walk record's `def` (the unit's display
+    scale) first; defs-<fw>.json has no `def`, so this script always uses the typecode rule."""
     own = scales(base["ranges"][fam].values(), tc)
     if own:
         return min(set(own), key=lambda s: (-own.count(s), s))

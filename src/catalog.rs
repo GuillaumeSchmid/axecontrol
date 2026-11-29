@@ -303,7 +303,13 @@ pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkReco
                     );
                 }
             } else {
-                let scale = new_scale(t, &fam, r.tc);
+                // The record's `def` slot carries the unit's display scale (it equals the base
+                // row's scale on 1868 of 1869 walked 33.02 floats); the typecode rule otherwise.
+                let scale = if r.def.is_finite() && r.def > 0.0 {
+                    f64::from(r.def)
+                } else {
+                    new_scale(t, &fam, r.tc)
+                };
                 f.ranges.insert(
                     r.id,
                     RangeRow {
@@ -657,6 +663,31 @@ mod tests {
         let t = &axe3_base().block_param_model.tables;
         assert_eq!(new_scale(t, "DISTORT", 1075), 1000.0); // CABINET, COMP, FLANGER, ...
         assert_eq!(new_scale(t, "DISTORT", 0xdead), 1.0);
+    }
+
+    /// Real 33.02 Pitch 115 (raw -12..12, `def` 1): the typecode rule alone would say 100.
+    #[test]
+    fn new_id_scale_comes_from_the_record_def() {
+        let recs: Vec<WalkRecord> = serde_json::from_slice(include_bytes!(
+            "../tests/fixtures/axe3/cache-33.02-pitch-110-115.json"
+        ))
+        .unwrap();
+        let t = &axe3_base().block_param_model.tables;
+        assert_eq!(new_scale(t, "PITCH", 49), 100.0);
+        let c = catalog_from_walk(axe3_base(), (33, 2), &recs);
+        let row = &c.block_param_model.tables.ranges["PITCH"][&115];
+        assert_eq!(
+            (row.scale, row.display_min, row.display_max),
+            (Some(1.0), -12.0, 12.0)
+        );
+        // no usable def: the typecode rule
+        let mut r = recs[0].clone();
+        r.def = 0.0;
+        let c = catalog_from_walk(axe3_base(), (33, 2), &[r]);
+        assert_eq!(
+            c.block_param_model.tables.ranges["PITCH"][&115].scale,
+            Some(100.0)
+        );
     }
 
     #[test]
