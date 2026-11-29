@@ -1,0 +1,54 @@
+# Hand-written reading of the init.mon capture. "seen" = in the bytes; "likely" = inference.
+session_overview:
+  - stage: handshake
+    t: 0.0 - 0.2 s
+    seen:
+      - "identify: editor broadcasts fn 0x00 to model 0x7F; unit answers fn 0x64 (multipurpose ack) for fn 0x00, code 0 —
+        not an fn 0x00 reply (AxeControl falls back to the firmware query for the same reason)"
+      - "firmware: fn 0x08 -> 33.02, build 'Nov 13 2026 15:16:43'"
+      - "fn 0x47 (no payload) -> 10 bytes 50 02 00 10 00 10 10 00 00 04; meaning unknown (likely editor/protocol capabilities)"
+  - stage: cache check
+    t: 0.3 - 0.4 s
+    seen:
+      - "two fn 0x01 sub 0x1A (param info) reads of block 1 (Global) params 1334 and 14654 — far Global ids that AxeControl's
+        walk deliberately never queries; the unit answers them normally (32 zero bytes)"
+    likely: "the editor validating that its effectDefinitions_10_33p2.cache matches the unit (no definition walk follows:
+      the editor already had the cache, so no 0x1C self-describe traffic appears at all)"
+  - stage: names and current preset
+    t: 0.6 - 8.7 s
+    seen:
+      - "sub 0x4B 'global table', indexed by the c field: 16 entries c=5120..5135, then 1040 entries c=2048..5135;
+        each reply is a 32-byte name, here mostly '<EMPTY>'"
+      - "sub 0x2E 'grid / layout map' -> 640-byte blob holding the current preset's name ('Bzerk Clean') and block names"
+      - "sub 0x2A 'preset directory': 512 requests c=0..511, each reply one 32-byte preset name (e.g. 'Bzerk Rythm')"
+    likely: "0x4B = user cab / IR / name tables; only 512 preset names are read although the unit has 1024 slots"
+  - stage: slow background download
+    t: 8.8 - 381 s
+    seen: ["sub 0x88, c=0..128, one request about every 3 s; each reply 272 bytes, mostly '<EMPTY>' name records"]
+    likely: "a throttled background read of a large name table (user cab/IR bank pages), paced so the UI stays responsive"
+  - stage: idle poll loop
+    t: 384 s - end
+    seen:
+      - "every ~3.0 s: sub 0x2E grid/layout map + sub 0x01 block descriptor for blocks 2 (Controllers), 199 (Foot
+        Controller) and 201; from 462 s also sub 0x84 for blocks 1, 2, 58, 59 (Global, Controllers, Amp 1, Amp 2)"
+      - "sub 0x01 'block descriptor' replies carry the block's name and 3-letter tag, e.g. block 2 'Control' / 'CTL'"
+    likely: "the editor polls the grid instead of relying on state broadcasts (consistent with the unit sending none
+      after host writes, as found in AxeControl's hardware session)"
+  - stage: user activity in the editor
+    t: 462 - 515 s
+    seen:
+      - "462 s: block descriptors for 20 placed blocks, sub 0x56 enum lists, sub 0x00 formatted value (block 2 param 32 ->
+        '120 BPM'), sub 0x1A/0x1B param info / raw value reads"
+      - "490 s: sub 0x56 enum lists for blocks 2..34 (modifier tables), then fn 0x1F block bulk read of block 2 answered by
+        a 0x74 head + 3 x 0x75 body + 0x76 end burst"
+      - "499 s: tight cycles (every 10 ms) of subs 0x58, 0x5A, 0x39 on blocks 58, 62, 118, 70 (Amp, Cab, Drive, Delay)"
+      - "502 - 509 s: sub 0x1A/0x1B reads of blocks 199 and 200 (Foot Controller), sub 0x09 typed get"
+    likely: "the user opening block editors (meters/graphs: 0x58/0x5A/0x39), the modifier view and the FC/footswitch page"
+  - stage: writes
+    seen: ["none: no parameter, bypass, channel, scene or store write appears in this capture — it is read-only traffic"]
+for_axecontrol:
+  - "the unit answers far Global ids (1334, 14654) with sub 0x1A without trouble; reading them with the definition query
+    (0x1C) is still unproven — upstream's freeze report was a 0x1C query at block 0 id 1000"
+  - "preset names: sub 0x2A with c = preset index gives one name per request (a preset browser can use this)"
+  - "current preset grid + names in one read: sub 0x2E (640 bytes)"
+  - "block descriptors (sub 0x01) give each block's display name and tag"
