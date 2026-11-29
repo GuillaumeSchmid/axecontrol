@@ -527,6 +527,9 @@ impl Worker {
         });
         let cancel_flag = AtomicBool::new(false);
         let cancel = &cancel_flag;
+        // Only a CancelWalk is reported; a (re)connect, disconnect or shutdown says enough.
+        let mut by_user = false;
+        let user = &mut by_user;
         let mut queued = Vec::new();
         let q = &mut queued;
         let (ev_tx, repaint, timing) = (self.ev_tx.clone(), self.repaint.clone(), self.timing.walk);
@@ -535,7 +538,10 @@ impl Worker {
         let mut before_send = move || {
             loop {
                 match rx.try_recv() {
-                    Ok(Command::CancelWalk) => cancel.store(true, Ordering::SeqCst),
+                    Ok(Command::CancelWalk) => {
+                        *user = true;
+                        cancel.store(true, Ordering::SeqCst);
+                    }
                     Ok(c) => {
                         // A (re)connect or disconnect supersedes the walk.
                         if matches!(c, Command::Connect | Command::Disconnect) {
@@ -570,6 +576,7 @@ impl Worker {
             Ok(r) if !r.is_empty() => r,
             Ok(_) => return self.emit(Event::WalkFailed("the unit listed no definitions".into())),
             Err(WalkError::Link(e)) => return self.drop_device(e.to_string()),
+            Err(WalkError::Cancelled) if !by_user => return,
             Err(WalkError::NotAlive { .. } | WalkError::Timeout { .. }) => {
                 return self.emit(Event::WalkFailed(WALK_SILENT.into()));
             }

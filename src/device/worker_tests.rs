@@ -122,7 +122,7 @@ fn timing() -> Timing {
         walk: WalkTiming {
             pace: Duration::ZERO,
             // a walk lasts a little (166 blocks): commands sent mid-walk land mid-walk
-            block_pause: Duration::from_millis(1),
+            block_pause: Duration::from_millis(3),
             timeout: Duration::from_millis(20),
         },
     }
@@ -691,10 +691,19 @@ fn worker_closes_the_tuner_on_shutdown() {
 
 // --- definition walk ---------------------------------------------------------------------
 
-fn store_dir(name: &str) -> std::path::PathBuf {
+/// A fresh temp cache dir, removed when dropped.
+struct StoreDir(std::path::PathBuf);
+
+impl Drop for StoreDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn store_dir(name: &str) -> StoreDir {
     let d = std::env::temp_dir().join(format!("axecontrol-walk-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    d
+    StoreDir(d)
 }
 
 /// Next event matching `pick`, waiting long enough for a whole test walk.
@@ -706,6 +715,13 @@ fn wait_walk<R>(rx: &Receiver<Event>, mut pick: impl FnMut(&Event) -> Option<R>)
         if let Some(r) = pick(&e) {
             return r;
         }
+    }
+}
+
+fn grid_blocks(e: &Event) -> Option<Vec<crate::codec::block_params::DecodedBlock>> {
+    match e {
+        Event::Grid { blocks, .. } => Some(blocks.clone()),
+        _ => None,
     }
 }
 
@@ -727,7 +743,8 @@ fn started(e: &Event) -> Option<()> {
 
 #[test]
 fn connect_walks_only_without_cache() {
-    let dir = store_dir("once");
+    let tmp = store_dir("once");
+    let dir = tmp.0.clone();
     let file = dir.join("axe3-33.01.json");
     let link = TestLink::walking();
     let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
@@ -739,9 +756,27 @@ fn connect_walks_only_without_cache() {
         })
         .then_some(())
     });
+    let before = wait(&rx, grid_blocks);
     wait_walk(&rx, walked);
     assert!(file.exists(), "the walk is cached");
-    wait(&rx, is_grid); // re-read with the walked catalog
+    let after = wait(&rx, grid_blocks); // re-read with the walked catalog
+    // The test unit walks param 0 of every block as 0..10: PEQ 1 Frequency 1 (raw at mid-scale)
+    // reads 5.0 only through the walked catalog, in the panel's grid as in the driver.
+    let peq_freq = |g: &[crate::codec::block_params::DecodedBlock]| {
+        let b = g.iter().find(|b| b.effect_id == 54).unwrap();
+        b.params
+            .iter()
+            .find(|p| p.param_id == 0)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    assert!((peq_freq(&before) - 200.0).abs() < 1e-6);
+    assert!(
+        (peq_freq(&after) - 5.0).abs() < 1e-3,
+        "{}",
+        peq_freq(&after)
+    );
     assert!(link.fake.sent().iter().any(|f| is_def_query(f)));
     drop(tx);
 
@@ -760,7 +795,8 @@ fn connect_walks_only_without_cache() {
 
 #[test]
 fn walk_aborts_on_timeout_and_writes_nothing() {
-    let dir = store_dir("timeout");
+    let tmp = store_dir("timeout");
+    let dir = tmp.0.clone();
     let link = TestLink::walking();
     link.walk_budget.store(100, Ordering::SeqCst);
     let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
@@ -778,7 +814,8 @@ fn walk_aborts_on_timeout_and_writes_nothing() {
 
 #[test]
 fn commands_wait_during_walk() {
-    let dir = store_dir("wait");
+    let tmp = store_dir("wait");
+    let dir = tmp.0.clone();
     let link = TestLink::walking();
     let (tx, rx) = start_store(&link, timing(), Store::Dir(dir));
     tx.send(Command::Connect).unwrap();
@@ -803,7 +840,8 @@ fn commands_wait_during_walk() {
 
 #[test]
 fn cancel_walk_keeps_fallback() {
-    let dir = store_dir("cancel");
+    let tmp = store_dir("cancel");
+    let dir = tmp.0.clone();
     let link = TestLink::walking();
     let (tx, rx) = start_store(&link, timing(), Store::Dir(dir.clone()));
     tx.send(Command::Connect).unwrap();
@@ -813,7 +851,25 @@ fn cancel_walk_keeps_fallback() {
     assert!(m.contains("cancelled"), "{m}");
     assert!(!dir.join("axe3-33.01.json").exists());
     let n = link.fake.sent().iter().filter(|f| is_def_query(f)).count();
-    assert!(n < 166 * 33, "the walk stopped early ({n} queries)");
+    // a full test walk sends 6219 definition queries (166 blocks); a cancel lands within a block
+    assert!(n < 20 * 38, "the walk stopped early ({n} queries)");
     tx.send(Command::Refresh).unwrap();
     wait(&rx, is_grid);
+}
+
+#[test]
+fn disconnect_during_walk_is_not_a_walk_failure() {
+    let tmp = store_dir("disconnect");
+    let link = TestLink::walking();
+    let (tx, rx) = start_store(&link, timing(), Store::Dir(tmp.0.clone()));
+    tx.send(Command::Connect).unwrap();
+    wait_walk(&rx, started);
+    tx.send(Command::Disconnect).unwrap();
+    let why = wait_walk(&rx, |e| match e {
+        Event::WalkFailed(m) => panic!("reported as a walk failure: {m}"),
+        Event::Disconnected(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(why, "disconnected");
+    assert!(!tmp.0.join("axe3-33.01.json").exists());
 }

@@ -207,6 +207,9 @@ impl AppState {
             Event::Error(e) => self.last_error = Some(e),
             Event::WalkProgress { index, count, .. } => self.walk = Some((index, count)),
             Event::CatalogReady { walked, .. } => {
+                // The shown blocks were decoded with the old catalog: a drag would map an old
+                // value through a new range. Read-only until the re-read's Grid lands.
+                self.stale.extend(self.blocks.iter().map(|b| b.effect_id));
                 if walked {
                     self.walk = None;
                 }
@@ -373,6 +376,37 @@ mod tests {
         });
         assert_eq!(s.reset_target(58, Some(0), 3), Some(2000));
         assert_eq!(s.reset_target(58, Some(0), 4), None);
+    }
+
+    #[test]
+    fn catalog_swap_holds_blocks_read_only_until_the_grid() {
+        use crate::codec::block_params::DecodedBlock;
+        let blk = DecodedBlock {
+            effect_id: 66,
+            family: "REVERB".into(),
+            slug: "reverb".into(),
+            instance: 1,
+            channel: None,
+            type_name: None,
+            params: vec![],
+        };
+        for walked in [false, true] {
+            let mut s = connected();
+            s.apply(Event::Grid {
+                body: body(),
+                blocks: vec![blk.clone()],
+            });
+            s.apply(Event::CatalogReady {
+                firmware: (33, 1),
+                walked,
+            });
+            assert!(s.stale.contains(&66), "walked: {walked}");
+            s.apply(Event::Grid {
+                body: body(),
+                blocks: vec![blk.clone()],
+            });
+            assert!(s.stale.is_empty());
+        }
     }
 
     #[test]
