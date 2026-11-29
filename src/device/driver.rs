@@ -3,7 +3,7 @@
 //! `grid`, `setParam`, `setType`, `setBypass`, `setChannel`, tempo, scene, preset ops)
 //! and drivers/registryCore.ts (identify, firmware, tuner poll timings).
 
-use super::link::{Link, LinkError, Request, request};
+use super::link::{Dir, Link, LinkError, Request, request};
 use crate::calibration::Calibration;
 use crate::catalog::Catalog;
 use crate::codec::block_params::{DecodedBlock, read_block_params};
@@ -42,6 +42,8 @@ pub enum DriverError {
     Timeout(&'static str),
     #[error("preset dump incomplete after {DUMP_ATTEMPTS} attempts")]
     IncompleteDump,
+    #[error("the edit buffer holds an empty patch")]
+    EmptyPatch,
     #[error("decode: {0}")]
     Decode(#[from] DecodeError),
     #[error("param {pid} of effect {eid} is not writable")]
@@ -118,10 +120,14 @@ fn check(ok: bool, what: &'static str) -> Result<()> {
     }
 }
 
+/// Sees every TX and RX frame (capture).
+pub type Tap = Box<dyn FnMut(Dir, &[u8]) + Send>;
+
 pub struct Axe3Driver {
     link: Box<dyn Link>,
     cat: &'static Catalog,
     calibration: Calibration,
+    tap: Option<Tap>,
 }
 
 impl Axe3Driver {
@@ -130,7 +136,13 @@ impl Axe3Driver {
             link,
             cat,
             calibration,
+            tap: None,
         }
+    }
+
+    /// Install (or remove) the capture hook; it sees every frame sent and received.
+    pub fn set_tap(&mut self, tap: Option<Tap>) {
+        self.tap = tap;
     }
 
     fn ask(
@@ -146,7 +158,12 @@ impl Axe3Driver {
             quiet,
             done,
         };
-        Ok(request(self.link.as_mut(), r, &mut |_, _| {})?)
+        let mut noop = |_: Dir, _: &[u8]| {};
+        let tap: &mut dyn FnMut(Dir, &[u8]) = match self.tap.as_mut() {
+            Some(t) => t.as_mut(),
+            None => &mut noop,
+        };
+        Ok(request(self.link.as_mut(), r, tap)?)
     }
 
     /// A single-frame query: the first reply `parse` accepts.
@@ -169,6 +186,9 @@ impl Axe3Driver {
     /// Fire-and-forget: the device answers an accepted write with silence.
     // ponytail: refusals (0x64) are not watched (upstream `#write`); add when the UI must report them.
     fn send(&mut self, frame: &[u8]) -> Result<()> {
+        if let Some(t) = self.tap.as_mut() {
+            t(Dir::Tx, frame);
+        }
         Ok(self.link.send(frame)?)
     }
 
@@ -179,9 +199,9 @@ impl Axe3Driver {
             &sysex::build_identify_broadcast(),
             IDENTIFY_TIMEOUT,
             Some(IDENTIFY_QUIET),
-            &|fs| fs.iter().any(|f| sysex::parse_identify(f).is_some()),
+            &|fs| fs.iter().any(|f| sysex::parse_identify_reply(f).is_some()),
         )?;
-        let model = id.iter().find_map(|f| sysex::parse_identify(f));
+        let model = id.iter().find_map(|f| sysex::parse_identify_reply(f));
         if let Some(m) = model.filter(|&m| m != axe3::MODEL) {
             return Err(DriverError::WrongDevice(m));
         }
@@ -213,6 +233,9 @@ impl Axe3Driver {
     /// re-read up to 3 times when it arrives incomplete. Header policy for 0x10 edit-buffer
     /// reads is 'prefer': a dump naming the edit buffer completes at once; otherwise the
     /// last whole dump is used after the quiet gap. Returns the frames and the raw patch body.
+    /// After the last attempt: `IncompleteDump` (no whole dump, or CRC failed), or
+    /// `Decode(e)` when that attempt's dump failed to decode. An all-zero patch is
+    /// `EmptyPatch`, returned at once (re-reading won't change it).
     // ponytail: upstream's per-connection learning (named current slot, 'prefer' turning
     // 'strict') is skipped; it only shortens the wait. Add with a session struct if needed.
     pub fn dump(&mut self) -> Result<(Vec<Vec<u8>>, Vec<u8>)> {
@@ -234,7 +257,7 @@ impl Axe3Driver {
                 .and_then(|d| preset::decode_raw_patch(&d.chunks));
             match raw {
                 Ok(p) if p.crc_valid => return Ok((whole, p.body)),
-                Ok(p) if p.empty => return Err(DriverError::Decode(DecodeError::NoChunks)),
+                Ok(p) if p.empty => return Err(DriverError::EmptyPatch),
                 Ok(_) => last_err = DriverError::IncompleteDump, // CRC failed: a dropped chunk
                 Err(e) => last_err = DriverError::Decode(e),
             }
@@ -424,6 +447,61 @@ mod tests {
     }
 
     #[test]
+    fn identify_skips_unrelated_broadcast() {
+        let fake = FakeLink::scripted(vec![
+            (
+                sysex::build_identify_broadcast(),
+                vec![
+                    sysex::build(0x11, 0x74, &[1, 2, 3]), // another unit's state broadcast
+                    sysex::build(0x10, 0x00, &[]),
+                ],
+            ),
+            (
+                sysex::build_firmware_query(0x10),
+                vec![sysex::build(0x10, 0x08, &[33, 1])],
+            ),
+        ]);
+        assert_eq!(driver(&fake).identify().unwrap(), (0x10, (33, 1)));
+    }
+
+    #[test]
+    fn tap_sees_tx_and_rx() {
+        use std::sync::{Arc, Mutex};
+        let reply = sysex::build(0x10, 0x14, &[120, 0]);
+        let fake = FakeLink::scripted(vec![(axe3::build_get_tempo(), vec![reply.clone()])]);
+        let mut d = driver(&fake);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = log.clone();
+        d.set_tap(Some(Box::new(move |dir, f: &[u8]| {
+            l.lock().unwrap().push((dir, f.to_vec()))
+        })));
+        assert_eq!(d.get_tempo().unwrap(), 120);
+        d.tap_tempo().unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                (Dir::Tx, axe3::build_get_tempo()),
+                (Dir::Rx, reply),
+                (Dir::Tx, axe3::build_tempo_tap()),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_patch_is_reported() {
+        // a whole dump whose chunks are all zero septets
+        let mut frames = split_frames(SYX);
+        for f in frames.iter_mut().filter(|f| f[5] == 0x78) {
+            let n = f.len();
+            f[8..n - 2].fill(0); // keep the 2-byte discriminator
+            f[n - 2] = sysex::checksum(&f[..n - 2]);
+        }
+        let fake = FakeLink::scripted(vec![(dump_req(), frames)]);
+        assert!(matches!(driver(&fake).grid(), Err(DriverError::EmptyPatch)));
+        assert_eq!(fake.sent().len(), 1);
+    }
+
+    #[test]
     fn identify_rejects_other_models() {
         let fake = FakeLink::scripted(vec![(
             sysex::build_identify_broadcast(),
@@ -523,7 +601,7 @@ mod tests {
         ));
         assert!(matches!(
             d.set_type(134, 1),
-            Err(DriverError::InvalidArgument(_) | DriverError::NotWritable { .. })
+            Err(DriverError::InvalidArgument("family has no type selector"))
         ));
         assert_eq!(fake.sent().len(), 3);
     }

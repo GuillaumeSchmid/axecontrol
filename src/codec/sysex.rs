@@ -145,6 +145,14 @@ pub fn parse_identify(frame: &[u8]) -> Option<u8> {
     (frame.len() > 5 && frame[..4] == HEADER).then(|| frame[4])
 }
 
+/// Model byte of an identify reply: a fn 0x00 frame from a real model (not the 0x7F
+/// wildcard, which is our own broadcast echoed). Stricter than upstream identify.ts
+/// `parseIdentifyResponse` (any Fractal header), so a stray broadcast can't answer.
+pub fn parse_identify_reply(frame: &[u8]) -> Option<u8> {
+    let m = parse_identify(frame)?;
+    (frame[5] == FN_IDENTIFY && m != MODEL_BROADCAST).then_some(m)
+}
+
 pub fn build_firmware_query(model: u8) -> Vec<u8> {
     build(model, FN_FIRMWARE, &[])
 }
@@ -292,6 +300,9 @@ mod tests {
             None
         );
         assert_eq!(parse_identify(&[0xf0, 0x00, 0x01, 0x74, 0x11]), None);
+        assert_eq!(parse_identify_reply(&build(0x10, 0x00, &[])), Some(0x10));
+        assert_eq!(parse_identify_reply(&build(0x10, 0x74, &[1, 2])), None);
+        assert_eq!(parse_identify_reply(&build_identify_broadcast()), None);
     }
 
     #[test]

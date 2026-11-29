@@ -12,38 +12,18 @@ mod codec;
 mod device;
 
 use device::driver::Axe3Driver;
-use device::link::{Link, LinkError, MidirLink};
-use std::time::Duration;
+use device::link::{Dir, MidirLink};
 
 const OUT: &str = "tests/fixtures/axe3/live-editbuffer.syx";
 
-/// Logs every frame (hex when short, length otherwise).
-struct Trace(MidirLink);
-
-fn show(dir: &str, f: &[u8]) {
+/// Logs a frame: hex when short, length otherwise.
+fn show(dir: Dir, f: &[u8]) {
     if f.len() <= 48 {
         let hex: Vec<String> = f.iter().map(|b| format!("{b:02x}")).collect();
-        println!("{dir} {}", hex.join(" "));
+        println!("{dir:?} {}", hex.join(" "));
     } else {
-        println!(
-            "{dir} {} bytes, fn {:#04x}",
-            f.len(),
-            f.get(5).copied().unwrap_or(0)
-        );
-    }
-}
-
-impl Link for Trace {
-    fn send(&mut self, frame: &[u8]) -> Result<(), LinkError> {
-        show("TX", frame);
-        self.0.send(frame)
-    }
-    fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, LinkError> {
-        let f = self.0.recv(timeout)?;
-        if let Some(f) = &f {
-            show("RX", f);
-        }
-        Ok(f)
+        let func = f.get(5).copied().unwrap_or(0);
+        println!("{dir:?} {} bytes, fn {func:#04x}", f.len());
     }
 }
 
@@ -51,7 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (link, port) = MidirLink::open_auto()?;
     println!("port: {port}");
     let cat = catalog::axe3();
-    let mut d = Axe3Driver::new(Box::new(Trace(link)), cat, Default::default());
+    let mut d = Axe3Driver::new(Box::new(link), cat, Default::default());
+    d.set_tap(Some(Box::new(show)));
 
     let (model, (major, minor)) = d.identify()?;
     println!("model {model:#04x}, firmware {major}.{minor:02}");

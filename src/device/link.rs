@@ -4,6 +4,11 @@
 
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+
+/// RX queue depth. The unit broadcasts state while the driver is idle; a bounded
+/// queue caps that backlog, and `try_send` keeps midir's callback from ever blocking
+/// (frames are dropped once it is full; the next request's stale drain empties it).
+const RX_QUEUE: usize = 1024;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]
@@ -123,7 +128,7 @@ impl MidirLink {
                 outputs: out_ports.into_iter().map(|(n, _)| n).collect(),
             });
         };
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(RX_QUEUE);
         let name = in_ports[ii].0.clone();
         // midir's ALSA backend already joins SysEx split across sequencer events.
         let in_conn = input
@@ -132,7 +137,7 @@ impl MidirLink {
                 "axecontrol-rx",
                 move |_, msg, _| {
                     if msg.first() == Some(&0xf0) {
-                        let _ = tx.send(msg.to_vec());
+                        let _ = tx.try_send(msg.to_vec());
                     }
                 },
                 (),
