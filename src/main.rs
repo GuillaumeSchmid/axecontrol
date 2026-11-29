@@ -1,6 +1,7 @@
 mod calibration;
 mod catalog;
 mod codec;
+mod device;
 mod ui;
 
 fn main() -> eframe::Result {

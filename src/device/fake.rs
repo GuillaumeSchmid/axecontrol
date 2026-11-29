@@ -1,0 +1,122 @@
+//! In-process stand-in for the unit: scripted replies for tests, or a .syx-backed
+//! device for running the app without hardware (Task 9).
+
+use super::link::{Link, LinkError};
+use crate::codec::{axe3, preset, sysex};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Split concatenated SysEx into frames (each `F0 .. F7`); bytes outside a frame are dropped.
+pub fn split_frames(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut cur: Option<Vec<u8>> = None;
+    for &b in bytes {
+        if b == 0xf0 {
+            cur = Some(vec![b]);
+        } else if let Some(f) = cur.as_mut() {
+            f.push(b);
+            if b == 0xf7 {
+                out.extend(cur.take());
+            }
+        }
+    }
+    out
+}
+
+enum Mode {
+    /// `(request, replies)`, each consumed by the first send equal to its request.
+    Script(Vec<(Vec<u8>, Vec<Vec<u8>>)>),
+    /// Edit-buffer dump frames plus the name read from it.
+    Preset { dump: Vec<Vec<u8>>, name: String },
+}
+
+struct Inner {
+    mode: Mode,
+    pending: VecDeque<Vec<u8>>,
+    sent: Vec<Vec<u8>>,
+}
+
+/// Cloning shares the state, so a test keeps a handle after boxing one into the driver.
+#[derive(Clone)]
+pub struct FakeLink(Arc<Mutex<Inner>>);
+
+impl FakeLink {
+    fn new(mode: Mode) -> Self {
+        FakeLink(Arc::new(Mutex::new(Inner {
+            mode,
+            pending: VecDeque::new(),
+            sent: Vec::new(),
+        })))
+    }
+
+    pub fn scripted(script: Vec<(Vec<u8>, Vec<Vec<u8>>)>) -> Self {
+        Self::new(Mode::Script(script))
+    }
+
+    /// A unit holding the preset in `path` (a 0x77/0x78/0x79 dump): firmware 33.1,
+    /// scene 0, tempo 120, preset 0 named as in the dump. Writes are accepted
+    /// silently, as the device does.
+    pub fn from_preset_file(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let d = preset::parse_preset_dump(&bytes, axe3::MODEL)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        Ok(Self::new(Mode::Preset {
+            dump: split_frames(&bytes),
+            name: preset::preset_name(&d),
+        }))
+    }
+
+    pub fn sent(&self) -> Vec<Vec<u8>> {
+        self.0.lock().unwrap().sent.clone()
+    }
+}
+
+fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &str) -> Vec<Vec<u8>> {
+    let Some(f) = sysex::parse(frame) else {
+        return vec![];
+    };
+    let reply = |func, payload: &[u8]| vec![sysex::build(axe3::MODEL, func, payload)];
+    match (f.model, f.func, f.payload) {
+        (0x7f, 0x00, _) => reply(0x00, &[]),
+        (axe3::MODEL, 0x08, _) => reply(0x08, &[33, 1]),
+        (axe3::MODEL, axe3::FN_QUERY_PATCH_NAME, _) => {
+            let mut p = vec![0, 0];
+            p.extend(name.bytes().chain(std::iter::repeat(0x20)).take(32));
+            reply(axe3::FN_QUERY_PATCH_NAME, &p)
+        }
+        (axe3::MODEL, axe3::FN_SET_GET_SCENE, [axe3::QUERY_SENTINEL, ..]) => {
+            reply(axe3::FN_SET_GET_SCENE, &[0])
+        }
+        (axe3::MODEL, axe3::FN_SET_GET_TEMPO, [axe3::QUERY_SENTINEL, ..]) => {
+            reply(axe3::FN_SET_GET_TEMPO, &[120, 0])
+        }
+        (axe3::MODEL, axe3::FN_REQUEST_PRESET_DUMP, _) => dump.to_vec(),
+        _ => vec![],
+    }
+}
+
+impl Link for FakeLink {
+    fn send(&mut self, frame: &[u8]) -> Result<(), LinkError> {
+        let mut g = self.0.lock().unwrap();
+        g.sent.push(frame.to_vec());
+        let replies = match &mut g.mode {
+            Mode::Script(s) => match s.iter().position(|(req, _)| req == frame) {
+                Some(i) => s.remove(i).1,
+                None => vec![],
+            },
+            Mode::Preset { dump, name } => preset_reply(frame, dump, name),
+        };
+        g.pending.extend(replies);
+        Ok(())
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, LinkError> {
+        let next = self.0.lock().unwrap().pending.pop_front();
+        if next.is_none() {
+            std::thread::sleep(timeout); // silence, in real time
+        }
+        Ok(next)
+    }
+}

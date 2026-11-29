@@ -1,0 +1,594 @@
+//! Axe-Fx III driver over a `Link`.
+//! Ported from ForgeFX v0.9.0-beta server/src/drivers/gen3.ts (`presetRef`, `#dumpFrames`,
+//! `grid`, `setParam`, `setType`, `setBypass`, `setChannel`, tempo, scene, preset ops)
+//! and drivers/registryCore.ts (identify, firmware, tuner poll timings).
+
+use super::link::{Link, LinkError, Request, request};
+use crate::calibration::Calibration;
+use crate::catalog::Catalog;
+use crate::codec::block_params::{DecodedBlock, read_block_params};
+use crate::codec::body::{PresetBody, decode_body};
+use crate::codec::{DecodeError, axe3, preset, sysex};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+/// USB link timings (gen3.ts / registryCore.ts).
+const IDENTIFY_TIMEOUT: Duration = Duration::from_millis(1500);
+const IDENTIFY_QUIET: Duration = Duration::from_millis(60);
+const FIRMWARE_TIMEOUT: Duration = Duration::from_millis(800);
+const QUERY_TIMEOUT: Duration = Duration::from_millis(1200);
+const TUNER_TIMEOUT: Duration = Duration::from_millis(300);
+const DUMP_TIMEOUT: Duration = Duration::from_millis(5000);
+const DUMP_QUIET: Duration = Duration::from_millis(180);
+const DUMP_ATTEMPTS: usize = 3;
+
+/// gen3.ts `presetCount`: 1024 stored slots on the Axe-Fx III.
+const PRESET_COUNT: u16 = 1024;
+const SCENES: u8 = 8;
+/// axe-fx-iii/ranges.generated.ts CONTROLLERS_TEMPO displayMin/displayMax.
+const TEMPO_BPM: std::ops::RangeInclusive<u16> = 24..=250;
+/// gen3.ts `EDIT_BUFFER_HEADERS`: header numbers naming the edit buffer (0x3FFF, and `7F 00`).
+const EDIT_BUFFER_HEADERS: [u16; 2] = [axe3::EDIT_BUFFER, 0x3f80];
+
+const FN_PRESET_HEADER: u8 = 0x77;
+const FN_PRESET_CHUNK: u8 = 0x78;
+const FN_PRESET_FOOTER: u8 = 0x79;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    #[error(transparent)]
+    Link(#[from] LinkError),
+    #[error("no reply to {0}")]
+    Timeout(&'static str),
+    #[error("preset dump incomplete after {DUMP_ATTEMPTS} attempts")]
+    IncompleteDump,
+    #[error("decode: {0}")]
+    Decode(#[from] DecodeError),
+    #[error("param {pid} of effect {eid} is not writable")]
+    NotWritable { eid: u16, pid: u16 },
+    #[error("not an Axe-Fx III (model {0:#04x})")]
+    WrongDevice(u8),
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
+}
+
+pub type Result<T> = std::result::Result<T, DriverError>;
+
+fn is_frame_of(f: &[u8], func: u8) -> bool {
+    f.len() > 6 && f[..4] == [0xf0, 0x00, 0x01, 0x74] && f[4] == axe3::MODEL && f[5] == func
+}
+
+/// Preset number a 0x77 header names (bytes 6-7, MSB-first septets); `None` if too short.
+fn header_number(f: &[u8]) -> Option<u16> {
+    let (hi, lo) = (f.get(6)?, f.get(7)?);
+    Some((u16::from(hi & 0x7f) << 7) | u16::from(lo & 0x7f))
+}
+
+/// gen3.ts `wholeDumps`: each wanted 0x77 header through the next 0x79, dump frames only.
+fn whole_dumps(frames: &[Vec<u8>], want: impl Fn(&[u8]) -> bool) -> Vec<Vec<Vec<u8>>> {
+    let is_dump = |f: &[u8]| (FN_PRESET_HEADER..=FN_PRESET_FOOTER).any(|func| is_frame_of(f, func));
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, f) in frames.iter().enumerate() {
+        if is_frame_of(f, FN_PRESET_HEADER) {
+            start = want(f).then_some(i);
+        } else if let (Some(s), true) = (start, is_frame_of(f, FN_PRESET_FOOTER)) {
+            out.push(
+                frames[s..=i]
+                    .iter()
+                    .filter(|f| is_dump(f))
+                    .cloned()
+                    .collect(),
+            );
+            start = None;
+        }
+    }
+    out
+}
+
+fn names_edit_buffer(h: &[u8]) -> bool {
+    header_number(h).is_some_and(|n| EDIT_BUFFER_HEADERS.contains(&n))
+}
+
+/// Grid cells holding a real block (not a shunt).
+fn placed(body: &PresetBody) -> BTreeSet<u16> {
+    body.grid
+        .iter()
+        .filter(|c| !c.is_shunt && c.effect_id > 0)
+        .map(|c| c.effect_id)
+        .collect()
+}
+
+/// devices.ts `modelSelectorPid`: `<FAM>_MODEL` where it exists, else `<FAM>_TYPE`.
+fn type_pid(cat: &Catalog, family: &str) -> Option<u16> {
+    let find = |suffix: &str| {
+        let key = format!("{family}_{suffix}");
+        cat.params_for(family)
+            .find(|p| p.key == key)
+            .map(|p| p.param_id)
+    };
+    find("MODEL").or_else(|| find("TYPE"))
+}
+
+fn check(ok: bool, what: &'static str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(DriverError::InvalidArgument(what))
+    }
+}
+
+pub struct Axe3Driver {
+    link: Box<dyn Link>,
+    cat: &'static Catalog,
+    calibration: Calibration,
+}
+
+impl Axe3Driver {
+    pub fn new(link: Box<dyn Link>, cat: &'static Catalog, calibration: Calibration) -> Self {
+        Axe3Driver {
+            link,
+            cat,
+            calibration,
+        }
+    }
+
+    fn ask(
+        &mut self,
+        frame: &[u8],
+        timeout: Duration,
+        quiet: Option<Duration>,
+        done: &dyn Fn(&[Vec<u8>]) -> bool,
+    ) -> Result<Vec<Vec<u8>>> {
+        let r = Request {
+            frame,
+            timeout,
+            quiet,
+            done,
+        };
+        Ok(request(self.link.as_mut(), r, &mut |_, _| {})?)
+    }
+
+    /// A single-frame query: the first reply `parse` accepts.
+    fn query<T>(
+        &mut self,
+        frame: &[u8],
+        timeout: Duration,
+        what: &'static str,
+        parse: impl Fn(&[u8]) -> Option<T>,
+    ) -> Result<T> {
+        let frames = self.ask(frame, timeout, None, &|fs| {
+            fs.last().is_some_and(|f| parse(f).is_some())
+        })?;
+        frames
+            .iter()
+            .find_map(|f| parse(f))
+            .ok_or(DriverError::Timeout(what))
+    }
+
+    /// Fire-and-forget: the device answers an accepted write with silence.
+    // ponytail: refusals (0x64) are not watched (upstream `#write`); add when the UI must report them.
+    fn send(&mut self, frame: &[u8]) -> Result<()> {
+        Ok(self.link.send(frame)?)
+    }
+
+    /// `(model, (major, minor))`. Falls back to the firmware reply's model byte when the
+    /// unit ignores the identify broadcast (registryCore.ts notes USB III units may).
+    pub fn identify(&mut self) -> Result<(u8, (u8, u8))> {
+        let id = self.ask(
+            &sysex::build_identify_broadcast(),
+            IDENTIFY_TIMEOUT,
+            Some(IDENTIFY_QUIET),
+            &|fs| fs.iter().any(|f| sysex::parse_identify(f).is_some()),
+        )?;
+        let model = id.iter().find_map(|f| sysex::parse_identify(f));
+        if let Some(m) = model.filter(|&m| m != axe3::MODEL) {
+            return Err(DriverError::WrongDevice(m));
+        }
+        let fw = self.query(
+            &sysex::build_firmware_query(axe3::MODEL),
+            FIRMWARE_TIMEOUT,
+            "firmware query",
+            |f| {
+                (sysex::parse_identify(f) == Some(axe3::MODEL))
+                    .then(|| sysex::parse_firmware(f))
+                    .flatten()
+                    .filter(|&(major, _)| major > 0) // major 0 is no real version
+            },
+        )?;
+        Ok((axe3::MODEL, fw))
+    }
+
+    /// Current preset number and name.
+    pub fn preset_ref(&mut self) -> Result<(u16, String)> {
+        self.query(
+            &axe3::build_query_patch_name(),
+            QUERY_TIMEOUT,
+            "patch name query",
+            axe3::parse_patch_name,
+        )
+    }
+
+    /// gen3.ts `#dumpFrames(EDIT_BUFFER)`: one whole 0x77..0x79 dump of the edit buffer,
+    /// re-read up to 3 times when it arrives incomplete. Header policy for 0x10 edit-buffer
+    /// reads is 'prefer': a dump naming the edit buffer completes at once; otherwise the
+    /// last whole dump is used after the quiet gap. Returns the frames and the raw patch body.
+    // ponytail: upstream's per-connection learning (named current slot, 'prefer' turning
+    // 'strict') is skipped; it only shortens the wait. Add with a session struct if needed.
+    pub fn dump(&mut self) -> Result<(Vec<Vec<u8>>, Vec<u8>)> {
+        let req = axe3::build_request_preset_dump(axe3::EDIT_BUFFER);
+        let mut last_err = DriverError::IncompleteDump;
+        for _ in 0..DUMP_ATTEMPTS {
+            let frames = self.ask(&req, DUMP_TIMEOUT, Some(DUMP_QUIET), &|fs| {
+                !whole_dumps(fs, names_edit_buffer).is_empty()
+            })?;
+            let whole = whole_dumps(&frames, names_edit_buffer)
+                .into_iter()
+                .next()
+                .or_else(|| whole_dumps(&frames, |_| true).pop());
+            let Some(whole) = whole.filter(|w| w.iter().any(|f| f[5] == FN_PRESET_CHUNK)) else {
+                last_err = DriverError::IncompleteDump;
+                continue;
+            };
+            let raw = preset::parse_preset_dump(&whole.concat(), axe3::MODEL)
+                .and_then(|d| preset::decode_raw_patch(&d.chunks));
+            match raw {
+                Ok(p) if p.crc_valid => return Ok((whole, p.body)),
+                Ok(p) if p.empty => return Err(DriverError::Decode(DecodeError::NoChunks)),
+                Ok(_) => last_err = DriverError::IncompleteDump, // CRC failed: a dropped chunk
+                Err(e) => last_err = DriverError::Decode(e),
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Edit-buffer grid and its blocks' current values (selectors included).
+    pub fn grid(&mut self) -> Result<(PresetBody, Vec<DecodedBlock>)> {
+        let (_, raw) = self.dump()?;
+        let body = decode_body(&raw, self.cat)?;
+        let blocks = read_block_params(&raw, &placed(&body), self.cat);
+        Ok((body, blocks))
+    }
+
+    pub fn set_param(&mut self, eid: u16, pid: u16, value: u16) -> Result<()> {
+        if !self.cat.is_writable(eid, pid, &self.calibration) {
+            return Err(DriverError::NotWritable { eid, pid });
+        }
+        self.send(&axe3::build_set_param(eid, pid, value))
+    }
+
+    /// Normalized 0..1 write; NaN is refused, the rest clamped (gen3.ts `clamp01`).
+    pub fn set_param_continuous(&mut self, eid: u16, pid: u16, value: f32) -> Result<()> {
+        check(!value.is_nan(), "continuous value is NaN")?;
+        if !self.cat.is_writable(eid, pid, &self.calibration) {
+            return Err(DriverError::NotWritable { eid, pid });
+        }
+        self.send(&axe3::build_set_param_continuous(
+            eid,
+            pid,
+            value.clamp(0.0, 1.0),
+        ))
+    }
+
+    /// Block model/type: a discrete write to the family's type selector.
+    pub fn set_type(&mut self, eid: u16, value: u16) -> Result<()> {
+        let (fam, _) = self
+            .cat
+            .family_for_effect(eid)
+            .ok_or(DriverError::InvalidArgument("unknown effect id"))?;
+        let pid = type_pid(self.cat, &fam.family)
+            .ok_or(DriverError::InvalidArgument("family has no type selector"))?;
+        self.set_param(eid, pid, value)
+    }
+
+    pub fn set_bypass(&mut self, eid: u16, bypassed: bool) -> Result<()> {
+        check(
+            self.cat.family_for_effect(eid).is_some(),
+            "unknown effect id",
+        )?;
+        self.send(&axe3::build_set_bypass(eid, bypassed))
+    }
+
+    /// `ch` 0..=3 = A..D.
+    pub fn set_channel(&mut self, eid: u16, ch: u8) -> Result<()> {
+        check(
+            self.cat.family_for_effect(eid).is_some(),
+            "unknown effect id",
+        )?;
+        check(ch < 4, "channel out of range 0..=3")?;
+        self.send(&axe3::build_set_channel(eid, ch))
+    }
+
+    pub fn get_scene(&mut self) -> Result<u8> {
+        self.query(
+            &axe3::build_get_scene(),
+            QUERY_TIMEOUT,
+            "scene query",
+            axe3::parse_scene,
+        )
+    }
+
+    pub fn set_scene(&mut self, idx: u8) -> Result<()> {
+        check(idx < SCENES, "scene out of range 0..=7")?;
+        self.send(&axe3::build_set_scene(idx))
+    }
+
+    pub fn set_scene_name(&mut self, idx: u8, name: &str) -> Result<()> {
+        check(idx < SCENES, "scene out of range 0..=7")?;
+        self.send(&axe3::build_set_scene_name(idx, name))
+    }
+
+    pub fn select_preset(&mut self, n: u16) -> Result<()> {
+        check(n < PRESET_COUNT, "preset out of range 0..=1023")?;
+        self.send(&axe3::build_switch_preset(n))
+    }
+
+    pub fn set_preset_name(&mut self, name: &str) -> Result<()> {
+        self.send(&axe3::build_set_preset_name(name))
+    }
+
+    pub fn get_tempo(&mut self) -> Result<u16> {
+        self.query(
+            &axe3::build_get_tempo(),
+            QUERY_TIMEOUT,
+            "tempo query",
+            axe3::parse_tempo,
+        )
+    }
+
+    pub fn set_tempo(&mut self, bpm: u16) -> Result<()> {
+        check(TEMPO_BPM.contains(&bpm), "tempo out of range 24..=250")?;
+        self.send(&axe3::build_set_tempo(bpm))
+    }
+
+    pub fn tap_tempo(&mut self) -> Result<()> {
+        self.send(&axe3::build_tempo_tap())
+    }
+
+    pub fn tuner_on(&mut self, on: bool) -> Result<()> {
+        self.send(&if on {
+            axe3::build_tuner_page_open()
+        } else {
+            axe3::build_tuner_page_close()
+        })
+    }
+
+    pub fn tuner_hz(&mut self) -> Result<f32> {
+        self.query(
+            &axe3::build_tuner_poll(),
+            TUNER_TIMEOUT,
+            "tuner poll",
+            |f| axe3::is_tuner_response(f).then(|| axe3::parse_tuner_hz(f)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog;
+    use crate::codec::{body::decode_body, sysex};
+    use crate::device::fake::{FakeLink, split_frames};
+    use std::time::Instant;
+
+    const SYX: &[u8] = include_bytes!("../../tests/fixtures/axe3/gift-of-tone.syx");
+
+    fn driver(fake: &FakeLink) -> Axe3Driver {
+        Axe3Driver::new(
+            Box::new(fake.clone()),
+            catalog::axe3(),
+            Calibration::default(),
+        )
+    }
+
+    fn dump_req() -> Vec<u8> {
+        axe3::build_request_preset_dump(axe3::EDIT_BUFFER)
+    }
+
+    fn golden(syx: &[u8]) -> (PresetBody, Vec<DecodedBlock>) {
+        let d = preset::parse_preset_dump(syx, axe3::MODEL).unwrap();
+        let raw = preset::decode_raw_patch(&d.chunks).unwrap();
+        let body = decode_body(&raw.body, catalog::axe3()).unwrap();
+        let blocks = read_block_params(&raw.body, &placed(&body), catalog::axe3());
+        (body, blocks)
+    }
+
+    /// The fixture's dump without its 0x78 chunks.
+    fn chunkless() -> Vec<Vec<u8>> {
+        split_frames(SYX)
+            .into_iter()
+            .filter(|f| f[5] != 0x78)
+            .collect()
+    }
+
+    #[test]
+    fn short_header_is_not_named() {
+        let short = [0xf0, 0x00, 0x01, 0x74, 0x10, 0x77, 0x7f];
+        assert!(!names_edit_buffer(&short));
+        assert!(names_edit_buffer(&split_frames(SYX)[0]));
+    }
+
+    #[test]
+    fn identify_reads_model_and_firmware() {
+        let fake = FakeLink::scripted(vec![
+            (
+                sysex::build_identify_broadcast(),
+                vec![sysex::build(0x10, 0x00, &[])],
+            ),
+            (
+                sysex::build_firmware_query(0x10),
+                vec![sysex::build(0x10, 0x08, &[33, 1])],
+            ),
+        ]);
+        assert_eq!(driver(&fake).identify().unwrap(), (0x10, (33, 1)));
+    }
+
+    #[test]
+    fn identify_rejects_other_models() {
+        let fake = FakeLink::scripted(vec![(
+            sysex::build_identify_broadcast(),
+            vec![sysex::build(0x11, 0x00, &[])],
+        )]);
+        assert!(matches!(
+            driver(&fake).identify(),
+            Err(DriverError::WrongDevice(0x11))
+        ));
+    }
+
+    #[test]
+    fn grid_decodes_fixture() {
+        let fake = FakeLink::scripted(vec![(dump_req(), split_frames(SYX))]);
+        let (body, blocks) = driver(&fake).grid().unwrap();
+        let (gb, gblocks) = golden(SYX);
+        assert_eq!(body, gb);
+        assert_eq!(blocks, gblocks);
+        assert!(!blocks.is_empty());
+        assert_eq!(fake.sent(), vec![dump_req()]);
+    }
+
+    #[test]
+    fn grid_retries_incomplete_dump_then_errors() {
+        let script = (0..3).map(|_| (dump_req(), chunkless())).collect();
+        let fake = FakeLink::scripted(script);
+        assert!(matches!(
+            driver(&fake).grid(),
+            Err(DriverError::IncompleteDump)
+        ));
+        assert_eq!(fake.sent(), vec![dump_req(); 3]);
+    }
+
+    #[test]
+    fn grid_retry_succeeds_second_time() {
+        let fake = FakeLink::scripted(vec![
+            (dump_req(), chunkless()),
+            (dump_req(), split_frames(SYX)),
+        ]);
+        let (body, _) = driver(&fake).grid().unwrap();
+        assert_eq!(body, golden(SYX).0);
+        assert_eq!(fake.sent().len(), 2);
+    }
+
+    #[test]
+    fn grid_retries_crc_failure() {
+        // drop a padding chunk: the body still decodes but the CRC fails (preset.rs dropped_chunk_errors)
+        let mut frames = split_frames(SYX);
+        frames.remove(10);
+        let script = (0..3).map(|_| (dump_req(), frames.clone())).collect();
+        let fake = FakeLink::scripted(script);
+        assert!(matches!(
+            driver(&fake).grid(),
+            Err(DriverError::IncompleteDump)
+        ));
+        assert_eq!(fake.sent().len(), 3);
+    }
+
+    #[test]
+    fn set_param_refuses_unwritable() {
+        let fake = FakeLink::scripted(vec![]);
+        let mut d = driver(&fake);
+        // VOCODER 1 (eid 134) is a roster family
+        assert!(matches!(
+            d.set_param(134, 3, 1),
+            Err(DriverError::NotWritable { eid: 134, pid: 3 })
+        ));
+        assert!(fake.sent().is_empty());
+    }
+
+    #[test]
+    fn set_param_sends_writable() {
+        let fake = FakeLink::scripted(vec![]);
+        driver(&fake).set_param(66, 11, 32767).unwrap();
+        assert_eq!(fake.sent(), vec![axe3::build_set_param(66, 11, 32767)]);
+    }
+
+    #[test]
+    fn set_type_uses_catalog_type_pid() {
+        let fake = FakeLink::scripted(vec![]);
+        let mut d = driver(&fake);
+        d.set_type(66, 38).unwrap(); // REVERB_TYPE = pid 0
+        d.set_type(46, 2).unwrap(); // COMP_TYPE = pid 12
+        d.set_type(70, 5).unwrap(); // DELAY_MODEL (pid 0) wins over DELAY_TYPE (pid 1)
+        assert_eq!(
+            fake.sent(),
+            vec![
+                axe3::build_set_param(66, 0, 38),
+                axe3::build_set_param(46, 12, 2),
+                axe3::build_set_param(70, 0, 5),
+            ]
+        );
+        // CABINET has no type selector; VOCODER is roster-only
+        assert!(matches!(
+            d.set_type(62, 1),
+            Err(DriverError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            d.set_type(134, 1),
+            Err(DriverError::InvalidArgument(_) | DriverError::NotWritable { .. })
+        ));
+        assert_eq!(fake.sent().len(), 3);
+    }
+
+    #[test]
+    fn set_bypass_sends_expected_frame() {
+        let fake = FakeLink::scripted(vec![]);
+        driver(&fake).set_bypass(46, true).unwrap();
+        assert_eq!(fake.sent(), vec![axe3::build_set_bypass(46, true)]);
+    }
+
+    #[test]
+    fn out_of_range_sends_nothing() {
+        let fake = FakeLink::scripted(vec![]);
+        let mut d = driver(&fake);
+        let bad = |r: Result<()>| matches!(r, Err(DriverError::InvalidArgument(_)));
+        assert!(bad(d.set_scene(8)));
+        assert!(bad(d.set_scene_name(8, "x")));
+        assert!(bad(d.set_tempo(23)));
+        assert!(bad(d.set_tempo(251)));
+        assert!(bad(d.select_preset(1024)));
+        assert!(bad(d.set_channel(46, 4)));
+        assert!(bad(d.set_bypass(0xffff, true)));
+        assert!(fake.sent().is_empty());
+        d.set_scene(7).unwrap();
+        d.set_tempo(250).unwrap();
+        d.select_preset(1023).unwrap();
+        assert_eq!(fake.sent().len(), 3);
+    }
+
+    #[test]
+    fn request_times_out() {
+        let fake = FakeLink::scripted(vec![]);
+        let mut d = driver(&fake);
+        let t = Instant::now();
+        assert!(matches!(d.get_tempo(), Err(DriverError::Timeout(_))));
+        let took = t.elapsed();
+        assert!(
+            took >= QUERY_TIMEOUT && took < QUERY_TIMEOUT + Duration::from_millis(50),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn fake_preset_file_answers_reads() {
+        let fake = FakeLink::from_preset_file("tests/fixtures/axe3/gift-of-tone.syx").unwrap();
+        let mut d = driver(&fake);
+        assert_eq!(d.identify().unwrap(), (0x10, (33, 1)));
+        let (n, name) = d.preset_ref().unwrap();
+        let want = preset::preset_name(&preset::parse_preset_dump(SYX, 0x10).unwrap());
+        assert_eq!((n, name), (0, want));
+        assert_eq!(d.get_scene().unwrap(), 0);
+        assert_eq!(d.get_tempo().unwrap(), 120);
+        assert_eq!(d.grid().unwrap().0, golden(SYX).0);
+        d.set_bypass(46, false).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs tests/fixtures/axe3/live-editbuffer.syx from `cargo run --example probe`"]
+    fn live_fixture_decodes() {
+        let live = std::fs::read("tests/fixtures/axe3/live-editbuffer.syx").unwrap();
+        let d = preset::parse_preset_dump(&live, axe3::MODEL).unwrap();
+        let raw = preset::decode_raw_patch(&d.chunks).unwrap();
+        assert!(raw.crc_valid && !raw.empty);
+        let (body, _) = golden(&live);
+        assert!(body.grid.iter().any(|c| !c.is_shunt && c.effect_id > 0));
+    }
+}

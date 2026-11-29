@@ -19,6 +19,9 @@ pub const FN_TEMPO_TAP: u8 = 0x10;
 pub const FN_SET_GET_TEMPO: u8 = 0x14;
 pub const FN_MULTIPURPOSE_RESPONSE: u8 = 0x64;
 pub const FN_REQUEST_EDIT_BUFFER_DUMP: u8 = 0x43;
+pub const FN_REQUEST_PRESET_DUMP: u8 = 0x03;
+/// Preset-number sentinel for the edit buffer (gen3.ts `EDIT_BUFFER`).
+pub const EDIT_BUFFER: u16 = 0x3fff;
 pub const FN_PARAMETER_SETGET: u8 = 0x01;
 pub const FN_DISPLAY_PAGE: u8 = 0x12;
 
@@ -272,6 +275,15 @@ pub fn build_request_edit_buffer_dump() -> Vec<u8> {
     frame(FN_REQUEST_EDIT_BUFFER_DUMP, &[])
 }
 
+/// fn 0x03 `[hi7, lo7, 0]` (big-endian septets; setParam.ts `buildRequestPresetDump`).
+/// Answered by a 0x77 header, 0x78 chunks and a 0x79 footer. `EDIT_BUFFER` reads the edit buffer.
+pub fn build_request_preset_dump(n: u16) -> Vec<u8> {
+    frame(
+        FN_REQUEST_PRESET_DUMP,
+        &[((n >> 7) & 0x7f) as u8, (n & 0x7f) as u8, 0],
+    )
+}
+
 /// Header-only check, like upstream `isGen3BroadcastFrame`: fn 0x74 head,
 /// 0x75 body or 0x76 end for this model. Checksum is not verified.
 pub fn is_state_broadcast(bytes: &[u8]) -> bool {
@@ -375,6 +387,22 @@ mod tests {
     fn request_edit_buffer_dump_frame_bytes() {
         assert_eq!(build_request_edit_buffer_dump(), build(MODEL, 0x43, &[]));
         assert_eq!(build_request_edit_buffer_dump()[5], 0x43);
+    }
+    #[test]
+    fn request_preset_dump_frame_bytes() {
+        // setparam.test.ts: FM9 captures for presets 49 and 273, re-addressed to the III
+        assert_eq!(
+            build_request_preset_dump(49),
+            as_iii("f0000174120300310025f7")
+        );
+        assert_eq!(
+            build_request_preset_dump(273),
+            as_iii("f0000174120302110007f7")
+        );
+        assert_eq!(
+            build_request_preset_dump(EDIT_BUFFER),
+            build(MODEL, 0x03, &[0x7f, 0x7f, 0])
+        );
     }
     #[test]
     fn set_param_frame_bytes() {
