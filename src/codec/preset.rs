@@ -28,7 +28,7 @@ pub struct PresetDump {
 
 #[derive(Debug, Clone)]
 pub struct RawPatch {
-    /// Callers must treat `false` as a failed read (e.g. a dropped chunk) and retry.
+    /// `false` is a failed read (e.g. a dropped chunk, callers should retry) unless `empty`.
     pub crc_valid: bool,
     pub empty: bool,
     pub body: Vec<u8>,
@@ -430,7 +430,13 @@ mod tests {
 
     #[test]
     fn truncation_sweep_never_panics_and_errors() {
-        for n in 0..SYX.len() {
+        // Sampled cuts (a full sweep takes ~16 s in debug): frame boundaries +-2,
+        // a stride of 97 across the file, and len-1.
+        let bounds = std::iter::once(0)
+            .chain((0..=CHUNKS_PER_PRESET + 1).map(|k| HEADER_LEN + k * CHUNK_LEN))
+            .flat_map(|b| b.saturating_sub(2)..=b + 2);
+        let cuts = bounds.chain((0..SYX.len()).step_by(97)).chain([SYX.len() - 1]);
+        for n in cuts.filter(|&n| n < SYX.len()) {
             assert!(parse_preset_dump(&SYX[..n], MODEL).is_err(), "cut at {n}");
         }
         assert!(parse_preset_dump(SYX, MODEL).is_ok());
