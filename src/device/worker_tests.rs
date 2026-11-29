@@ -19,6 +19,8 @@ struct TestLink {
     broadcast_on_tempo: Arc<AtomicBool>,
     /// Port open, unit silent: sends vanish, nothing is received (an unplug ALSA hides).
     mute: Arc<AtomicBool>,
+    /// Drop only tuner polls (a unit busy with the tuner page, otherwise alive).
+    mute_tuner: Arc<AtomicBool>,
 }
 
 impl TestLink {
@@ -29,6 +31,7 @@ impl TestLink {
             dead: Default::default(),
             broadcast_on_tempo: Default::default(),
             mute: Default::default(),
+            mute_tuner: Default::default(),
         }
     }
 }
@@ -41,7 +44,9 @@ impl Link for TestLink {
         if self.broadcast_on_tempo.load(Ordering::SeqCst) && frame == axe3::build_get_tempo() {
             self.inject.lock().unwrap().push_back(broadcast());
         }
-        if self.mute.load(Ordering::SeqCst) {
+        if self.mute.load(Ordering::SeqCst)
+            || (self.mute_tuner.load(Ordering::SeqCst) && frame == axe3::build_tuner_poll())
+        {
             return Ok(());
         }
         self.fake.send(frame)
@@ -579,6 +584,22 @@ fn silent_unit_reads_as_disconnected() {
             Err(e) => panic!("no disconnect: {e}"),
         }
     }
+}
+
+#[test]
+fn missed_tuner_replies_do_not_disconnect() {
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    tx.send(Command::Tuner(true)).unwrap();
+    wait(&rx, |e| matches!(e, Event::TunerHz(_)).then_some(()));
+    link.mute_tuner.store(true, Ordering::SeqCst);
+    // well past 3 tuner timeouts (300 ms each)
+    let end = Instant::now() + Duration::from_millis(1600);
+    while let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        assert!(!matches!(e, Event::Disconnected(_)), "tuner timeouts dropped the unit");
+    }
+    link.mute_tuner.store(false, Ordering::SeqCst);
+    wait(&rx, |e| matches!(e, Event::TunerHz(_)).then_some(()));
 }
 
 #[test]

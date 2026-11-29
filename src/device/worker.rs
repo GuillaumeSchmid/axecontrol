@@ -177,6 +177,9 @@ struct Worker {
     next_slow: Instant,
 }
 
+/// Poll kind index of the 20 Hz tuner poll.
+const TUNER_POLL: usize = 0;
+
 /// Fold consecutive `SetParam`s for the same `(eid, pid)` (last value wins, first slot kept).
 /// Any other command is a barrier: it may change what a later write means (channel, type).
 fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
@@ -316,7 +319,10 @@ impl Worker {
         let r = f(self.drv.as_mut()?);
         self.note_broadcast();
         match r {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                self.silent_polls = 0; // any answer proves the unit is alive
+                Some(v)
+            }
             Err(e) => {
                 self.fail(e);
                 None
@@ -453,9 +459,9 @@ impl Worker {
                 }
             }
             Command::SetType { eid, value } => {
-                if self.with(|d| d.set_type(eid, value)).is_some() {
-                    self.request_refresh();
-                }
+                // Re-read even on failure: the UI holds the block stale until the next grid.
+                self.with(|d| d.set_type(eid, value));
+                self.request_refresh();
             }
             Command::SetBypass { eid, bypassed } => {
                 if self.with(|d| d.set_bypass(eid, bypassed)).is_some() {
@@ -474,9 +480,9 @@ impl Worker {
                 self.with(|d| d.set_scene_name(i, &n));
             }
             Command::SelectPreset(n) => {
-                if self.with(|d| d.select_preset(n)).is_some() {
-                    self.request_refresh();
-                }
+                // Re-read even on failure: the UI clears the panel until the next grid.
+                self.with(|d| d.select_preset(n));
+                self.request_refresh();
             }
             Command::SetPresetName(n) => {
                 if self.with(|d| d.set_preset_name(&n)).is_some() {
@@ -513,12 +519,12 @@ impl Worker {
     /// Tuner at 20 Hz while on; tempo, scene and preset every second, emitted when changed.
     /// A preset change (from the unit's footswitches) also re-reads the grid.
     /// A poll failure is reported once after 3 in a row; a dead link at once;
-    /// `dead_after` timeouts in a row, of any poll, as a disconnect.
+    /// `dead_after` slow-poll timeouts in a row as a disconnect (tuner misses don't count).
     fn poll(&mut self) {
         let now = Instant::now();
         if self.tuner && now >= self.next_tuner {
             self.next_tuner = now + self.timing.tuner;
-            if let Some(hz) = self.poll_one(0, "tuner", |d| d.tuner_hz()) {
+            if let Some(hz) = self.poll_one(TUNER_POLL, "tuner", |d| d.tuner_hz()) {
                 self.emit(Event::TunerHz(hz));
             }
         }
@@ -547,6 +553,7 @@ impl Worker {
         }
     }
 
+    // ponytail: the tuner page can stall replies for a moment; only slow polls detect a dead unit.
     fn poll_one<T>(
         &mut self,
         kind: usize,
@@ -569,12 +576,14 @@ impl Worker {
                 self.fail(e);
                 None
             }
-            Err(DriverError::Timeout(_)) if self.silent_polls + 1 >= self.timing.dead_after => {
+            Err(DriverError::Timeout(_))
+                if kind != TUNER_POLL && self.silent_polls + 1 >= self.timing.dead_after =>
+            {
                 self.drop_device("device not responding".into());
                 None
             }
             Err(e) => {
-                if matches!(e, DriverError::Timeout(_)) {
+                if kind != TUNER_POLL && matches!(e, DriverError::Timeout(_)) {
                     self.silent_polls += 1;
                 }
                 self.poll_fails[kind] = self.poll_fails[kind].saturating_add(1);
