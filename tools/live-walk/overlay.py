@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Turn a live definition walk into a catalog overlay for that firmware.
 
-usage: overlay.py <defs-<fw>.json> <out overlay.json> <baseline label, e.g. 33.2>
+usage: overlay.py <defs-<fw>.json> <out overlay.json> <baseline label, e.g. 33.2> [<app walk cache .json>]
+
+With the app's walk cache (~/.local/share/axecontrol/catalog/axe3-<fw>.json), a new id's scale
+is the record's own `def` (the unit's display scale), as catalog.rs does; else the typecode rule.
 
 Per family (first walked instance, params 0..127 only), relative to the embedded 32.6 tables:
   enums    pid -> device label list        (enum params whose labels changed, and new ones)
@@ -18,6 +21,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 defs_path, out_path, baseline = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+walk_def = {}
+if len(sys.argv) > 4:
+    for r in json.loads(Path(sys.argv[4]).read_text())["records"]:
+        walk_def[(r["block"], r["id"])] = r["def"]
 KNOB_TC = 82
 WALK_MAX_PID = 127
 
@@ -77,7 +84,8 @@ for block in sorted(defs, key=int):
                 }
         elif row is None:
             # defs min/max are raw for an id without a base row
-            scale = new_scale(fam, p["typecode"])
+            d = walk_def.get((int(block), pid))
+            scale = d if isinstance(d, (int, float)) and math.isfinite(d) and d > 0 else new_scale(fam, p["typecode"])
             o["ranges"][str(pid)] = {
                 "displayMin": p.get("min", 0) * scale, "displayMax": p.get("max", 0) * scale,
                 "typecode": p["typecode"], "kind": "float", "scale": scale,

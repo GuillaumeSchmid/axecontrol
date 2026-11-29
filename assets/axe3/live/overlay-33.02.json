@@ -429,17 +429,17 @@
      "typecode": 16
     },
     "37": {
-     "displayMax": 100,
-     "displayMin": 0,
+     "displayMax": 100.0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 100,
+     "scale": 100.0,
      "typecode": 1329
     },
     "38": {
-     "displayMax": 100,
-     "displayMin": 0,
+     "displayMax": 100.0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 100,
+     "scale": 100.0,
      "typecode": 1329
     },
     "39": {
@@ -450,10 +450,10 @@
      "typecode": 16
     },
     "40": {
-     "displayMax": 100,
-     "displayMin": 0,
+     "displayMax": 100.0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 100,
+     "scale": 100.0,
      "typecode": 1329
     },
     "41": {
@@ -701,24 +701,24 @@
    },
    "ranges": {
     "0": {
-     "displayMax": 250,
-     "displayMin": 24,
+     "displayMax": 250.0,
+     "displayMin": 24.0,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 16
     },
     "101": {
-     "displayMax": 511,
-     "displayMin": 0,
+     "displayMax": 511.0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 16
     },
     "65": {
-     "displayMax": 100,
-     "displayMin": 0,
+     "displayMax": 100.0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 100,
+     "scale": 100.0,
      "typecode": 1329
     },
     "74": {
@@ -737,30 +737,30 @@
     },
     "76": {
      "displayMax": 0.30000001192092896,
-     "displayMin": 0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 48
     },
     "77": {
      "displayMax": 0.30000001192092896,
-     "displayMin": 0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 48
     },
     "78": {
-     "displayMax": 1,
+     "displayMax": 1.0,
      "displayMin": 0.699999988079071,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 48
     },
     "79": {
-     "displayMax": 1,
+     "displayMax": 1.0,
      "displayMin": 0.699999988079071,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 48
     },
     "96": {
@@ -771,10 +771,10 @@
      "typecode": 16
     },
     "98": {
-     "displayMax": 127,
-     "displayMin": 0,
+     "displayMax": 127.0,
+     "displayMin": 0.0,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 16
     }
    }
@@ -893,10 +893,10 @@
      "typecode": 16
     },
     "35": {
-     "displayMax": 680,
-     "displayMin": 68,
+     "displayMax": 680.0,
+     "displayMin": 68.0,
      "kind": "float",
-     "scale": 1,
+     "scale": 1.0,
      "typecode": 64
     }
    }
@@ -927,10 +927,10 @@
      "typecode": 16
     },
     "115": {
-     "displayMax": 1200,
-     "displayMin": -1200,
+     "displayMax": 12.0,
+     "displayMin": -12.0,
      "kind": "float",
-     "scale": 100,
+     "scale": 1.0,
      "typecode": 49
     }
    },
