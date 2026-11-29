@@ -20,6 +20,12 @@ const MAX_PARAM_ID = 127;
 const QUERY_TIMEOUT_MS = 1000;
 
 const [dev, outDir = 'live-walk', first = '0', last = '160'] = process.argv.slice(2);
+// Extended tables (ForgeFX extensionWalkLimits): WALK_BOUNDS / WALK_KNOWN as "block=n,block=n".
+// bound = hard highest id (min(size - 1 + 32, 255) for a contiguous table, else its low region + 32);
+// known = the table's size, walked without the stop run.
+const parseMap = (v?: string) => Object.fromEntries((v ?? '').split(',').filter(Boolean).map((kv) => kv.split('=').map(Number)));
+const BOUNDS: Record<number, number> = parseMap(process.env.WALK_BOUNDS);
+const KNOWN: Record<number, number> = parseMap(process.env.WALK_KNOWN);
 if (!dev) throw new Error('usage: walk.ts <raw midi device> [out-dir] [firstBlock lastBlock]');
 mkdirSync(outDir, { recursive: true });
 const LOG = `${outDir}/frames.jsonl`;
@@ -109,7 +115,9 @@ async function main(): Promise<void> {
     const recs = await liveWalk(transport, {
       model: MODEL,
       blocks: [block],
-      maxParamId: MAX_PARAM_ID,
+      maxParamId: BOUNDS[block] ?? MAX_PARAM_ID,
+      ...(BOUNDS[block] !== undefined ? { paramBoundByBlock: { [block]: BOUNDS[block] } } : {}),
+      ...(KNOWN[block] !== undefined ? { paramKnownSizeByBlock: { [block]: KNOWN[block] } } : {}),
       interQueryMs: PACE_MS,
       blockPauseMs: BLOCK_PAUSE_MS,
     });
