@@ -178,4 +178,16 @@ mod tests {
     fn unknown_effect_not_writable() {
         assert!(!axe3().is_writable(0xffff, 0, &Default::default()));
     }
+
+    #[test]
+    fn writability_follows_confidence_and_overrides() {
+        let c = axe3();
+        let none = Calibration::default();
+        assert!(c.is_writable(37, 0, &none)); // INPUT, verified
+        assert!(!c.is_writable(134, 3, &none)); // VOCODER, roster
+        let mut cal = Calibration::default();
+        cal.verified.insert(("VOCODER".into(), 3));
+        assert!(c.is_writable(134, 3, &cal));
+        assert!(!c.is_writable(134, 4, &cal));
+    }
 }

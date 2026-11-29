@@ -1,4 +1,22 @@
 {
+  "amp1": {
+    "A": {
+      "type": "Herbie CH3",
+      "type_id": 88
+    },
+    "B": {
+      "type": "Herbie CH3",
+      "type_id": 88
+    },
+    "C": {
+      "type": "Herbie CH3",
+      "type_id": 88
+    },
+    "D": {
+      "type": "Herbie CH3",
+      "type_id": 88
+    }
+  },
   "blocks": [
     {
       "block": "Amp",
@@ -477,7 +495,223 @@
       "row": 1
     }
   ],
+  "modifiers": [
+    {
+      "origin": "pre-chain",
+      "param": 6,
+      "source": "source_12",
+      "target": "Vol/Pan 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 6,
+      "source": "source_0",
+      "target": "Vol/Pan 4"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 5,
+      "source": "source_12",
+      "target": "Wah 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 6,
+      "source": "source_12",
+      "target": "Wah 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 0,
+      "source": "source_0",
+      "target": "Vol/Pan 3"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 28,
+      "source": "source_0",
+      "target": "Delay 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 28,
+      "source": "source_0",
+      "target": "Delay 2"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 1,
+      "source": "source_0",
+      "target": "Reverb 2"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 1,
+      "source": "source_0",
+      "target": "Reverb 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 68,
+      "source": "source_0",
+      "target": "Delay 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 3,
+      "source": "source_0",
+      "target": "Pitch 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 28,
+      "source": "source_0",
+      "target": "Delay 3"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 38,
+      "source": "source_0",
+      "target": "Pitch 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 2,
+      "source": "source_0",
+      "target": "Tremolo 2"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 7,
+      "source": "source_0",
+      "target": "Drive 3"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 14,
+      "source": "source_0",
+      "target": "Tremolo 2"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 6,
+      "source": "source_0",
+      "target": "Vol/Pan 3"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 4,
+      "source": "source_0",
+      "target": "Filter 1"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 4,
+      "source": "source_0",
+      "target": "Drive 3"
+    },
+    {
+      "origin": "pre-chain",
+      "param": 3,
+      "source": "source_0",
+      "target": "Tremolo 2"
+    }
+  ],
   "preset_name": "Devs Gift Of Tone",
+  "scene_controllers": [
+    {
+      "controller": "Scene Controller 1",
+      "raw": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "controller": "Scene Controller 2",
+      "raw": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "controller": "Scene Controller 3",
+      "raw": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "controller": "Scene Controller 4",
+      "raw": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
   "scene_names": [
     "Cron-chay!",
     "",

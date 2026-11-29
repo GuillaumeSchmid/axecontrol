@@ -62,9 +62,7 @@ const body = decodeGen3Body(decoded.body, MODEL);
 write(join(F, 'gift-of-tone.body.json'), {
   body_hex: decoded.body,
   preset_name: extractPresetName(parsed),
-  scene_names: body.scene_names,
-  grid: body.grid,
-  blocks: body.blocks,
+  ...body,
 }, true);
 const placed = new Set<number>((body.grid ?? []).filter((c: any) => !c.is_shunt && c.effect_id).map((c: any) => c.effect_id));
 write(join(F, 'gift-of-tone.params.json'), { blocks: readBlockParamsForModel(decoded.body, placed, MODEL) }, true);
