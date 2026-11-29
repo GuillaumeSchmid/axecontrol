@@ -190,11 +190,15 @@ pub fn is_tuner_response(bytes: &[u8]) -> bool {
     })
 }
 
-/// Detected fundamental in Hz; 0.0 when absent, malformed or non-finite.
+/// The value an Axe-Fx III (fw 33.01) reports with no string played: 23.4375 Hz, constant.
+const TUNER_NO_SIGNAL: [u8; 5] = [0x00, 0x00, 0x6e, 0x0d, 0x04];
+
+/// Detected fundamental in Hz; 0.0 when absent, no signal, malformed or non-finite.
 pub fn parse_tuner_hz(bytes: &[u8]) -> f32 {
     let hz = sysex::parse(bytes)
         .and_then(|f| f.payload.get(6..11))
         .and_then(|s| <&[u8; 5]>::try_from(s).ok())
+        .filter(|s| **s != TUNER_NO_SIGNAL)
         .map_or(0.0, unpack_f32);
     if hz.is_finite() { hz } else { 0.0 }
 }
@@ -464,6 +468,16 @@ mod tests {
         let f = h("f000017411011900230002006e6d5c10040000000066f7");
         assert!(is_tuner_response(&f));
         assert_eq!(parse_tuner_hz(&f), 37.803_642);
+    }
+    #[test]
+    fn tuner_no_signal_reads_as_zero() {
+        // Captured on hardware with no string played (hw-report check 5).
+        let f = [
+            0xf0, 0x00, 0x01, 0x74, 0x10, 0x01, 0x19, 0x00, 0x23, 0x00, 0x02, 0x00, 0x00, 0x00,
+            0x6e, 0x0d, 0x04, 0x00, 0x00, 0x00, 0x00, 0x4b, 0xf7,
+        ];
+        assert!(is_tuner_response(&f));
+        assert_eq!(parse_tuner_hz(&f), 0.0);
     }
     #[test]
     fn tuner_response_rejects_other_frames() {

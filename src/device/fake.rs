@@ -81,6 +81,11 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String) -> Vec<Vec<u8
         return vec![];
     };
     let reply = |func, payload: &[u8]| vec![sysex::build(axe3::MODEL, func, payload)];
+    if frame == axe3::build_tuner_poll() {
+        // what a real unit answers with no string played
+        let p = [0x19, 0, 0x23, 0, 2, 0, 0, 0, 0x6e, 0x0d, 0x04, 0, 0, 0, 0];
+        return reply(axe3::FN_PARAMETER_SETGET, &p);
+    }
     match (f.model, f.func, f.payload) {
         (0x7f, 0x00, _) => reply(0x00, &[]),
         (axe3::MODEL, 0x08, _) => reply(0x08, &[33, 1]),
