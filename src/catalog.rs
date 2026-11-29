@@ -1,5 +1,3 @@
-#![allow(dead_code)] // removed once the driver consumes it (Task 7)
-
 //! Axe-Fx III tables exported from upstream by `tools/export-catalog/export.ts`.
 
 use crate::calibration::Calibration;
@@ -14,6 +12,7 @@ pub enum Confidence {
     Roster,
 }
 
+#[allow(dead_code)] // fields used in Task 10 (block panel)
 #[derive(Debug, Clone, Deserialize)]
 pub struct EffectFamily {
     pub family: String,
@@ -24,6 +23,7 @@ pub struct EffectFamily {
     pub confidence: Confidence,
 }
 
+#[allow(dead_code)] // fields used in Task 10 (block panel)
 #[derive(Debug, Clone, Deserialize)]
 pub struct ParamDef {
     pub family: String,
@@ -47,6 +47,7 @@ pub struct TableParam {
 }
 
 /// Upstream `Gen3TaperRow & { kind?, enumCount? }`, plus the device range extras.
+#[allow(dead_code)] // fields used in Task 10 (block panel)
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RangeRow {

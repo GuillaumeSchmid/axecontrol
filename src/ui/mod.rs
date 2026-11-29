@@ -1,21 +1,83 @@
+mod grid;
+mod state;
 pub mod theme;
+mod topbar;
 
+use crate::device::fake::FakeLink;
+use crate::device::link::{Link, LinkError, MidirLink};
+use crate::device::worker::{self, Command, Event, MakeLink};
 use eguidev::{DevMcp, DevUiExt};
+use state::{AppState, ConnState};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
 
 pub struct AxeApp {
     devmcp: DevMcp,
+    state: AppState,
+    tx: Sender<Command>,
+    rx: Receiver<Event>,
+    name_buf: String,
+}
+
+/// `AXECONTROL_FAKE=<.syx>` runs against a fake unit; otherwise the first Fractal MIDI port.
+fn make_link() -> MakeLink {
+    let fake = std::env::var_os("AXECONTROL_FAKE");
+    Box::new(move || -> Result<Box<dyn Link>, LinkError> {
+        match &fake {
+            Some(p) => FakeLink::from_preset_file(p)
+                .map(|l| Box::new(l) as Box<dyn Link>)
+                .map_err(|e| LinkError::Midi(e.to_string())),
+            None => MidirLink::open_auto().map(|(l, _)| Box::new(l) as Box<dyn Link>),
+        }
+    })
 }
 
 impl AxeApp {
-    pub fn new(devmcp: DevMcp) -> Self {
-        Self { devmcp }
+    pub fn new(devmcp: DevMcp, ctx: &egui::Context) -> Self {
+        let repaint = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let (tx, rx) = worker::spawn(make_link(), repaint);
+        // Connecting only reads (identify, preset dump).
+        let _ = tx.send(Command::Connect);
+        let state = AppState {
+            connection: ConnState::Connecting,
+            ..Default::default()
+        };
+        Self {
+            devmcp,
+            state,
+            tx,
+            rx,
+            name_buf: String::new(),
+        }
     }
 }
 
 impl eframe::App for AxeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        while let Ok(ev) = self.rx.try_recv() {
+            self.state.apply(ev);
+        }
         eguidev::frame_scope(&self.devmcp, ui, "root", |ui| {
-            ui.dev_label("status.connection", "Disconnected");
+            if topbar::show(ui, &self.state, &mut self.name_buf, &self.tx) {
+                self.state.connection = ConnState::Connecting;
+            }
+            ui.separator();
+            if let Some(eid) = grid::show(ui, &self.state) {
+                self.state.selected = Some(eid);
+            }
+            ui.dev_label(
+                "status.selected",
+                match self.state.selected {
+                    Some(eid) => format!("selected eid {eid}"),
+                    None => "nothing selected".into(),
+                },
+            );
+            if let Some(e) = &self.state.last_error {
+                ui.colored_label(theme::CORAL, e);
+            }
         });
     }
 }

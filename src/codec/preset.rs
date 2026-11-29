@@ -10,6 +10,7 @@ const FUNC_FOOTER: u8 = 0x79;
 pub const HEADER_LEN: usize = 13;
 pub const CHUNK_LEN: usize = 3082;
 pub const FOOTER_LEN: usize = 11;
+#[cfg(test)]
 const CHUNKS_PER_PRESET: usize = 16;
 
 const CRC_OFFSET: usize = 0x04;
@@ -20,10 +21,7 @@ const CRC_INIT: u16 = 0xaa55;
 
 #[derive(Debug, Clone)]
 pub struct PresetDump {
-    pub model: u8,
-    pub header_payload: Vec<u8>,
     pub chunks: Vec<Vec<u8>>,
-    pub footer_payload: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,12 +64,11 @@ pub fn parse_preset_dump(bytes: &[u8], model: u8) -> Result<PresetDump, DecodeEr
     if bytes.len() < HEADER_LEN {
         return Err(DecodeError::NoHeader);
     }
-    let (func, len, hp) = read_frame(bytes, 0, model)?;
+    let (func, len, _) = read_frame(bytes, 0, model)?;
     expect(func, FUNC_HEADER, len, HEADER_LEN).map_err(|e| match e {
         DecodeError::BadFrame => DecodeError::NoHeader,
         e => e,
     })?;
-    let header_payload = hp.to_vec();
     let mut cursor = len;
     let mut chunks = Vec::new();
     loop {
@@ -90,14 +87,9 @@ pub fn parse_preset_dump(bytes: &[u8], model: u8) -> Result<PresetDump, DecodeEr
     if chunks.is_empty() {
         return Err(DecodeError::NoChunks);
     }
-    let (func, len, fp) = read_frame(bytes, cursor, model)?;
+    let (func, len, _) = read_frame(bytes, cursor, model)?;
     expect(func, FUNC_FOOTER, len, FOOTER_LEN)?;
-    Ok(PresetDump {
-        model,
-        header_payload,
-        chunks,
-        footer_payload: fp.to_vec(),
-    })
+    Ok(PresetDump { chunks })
 }
 
 /// Name from chunk 0: ushort words after the 2-byte discriminator, magic 0xAA55
@@ -320,7 +312,6 @@ mod tests {
             .windows(6)
             .filter(|w| w[0] == 0xf0 && w[5] == 0x78)
             .count();
-        assert_eq!(d.model, 0x10);
         assert_eq!(d.chunks.len(), frames);
         assert_eq!(d.chunks.len(), CHUNKS_PER_PRESET);
         assert_eq!(preset_name(&d), gold()["preset_name"].as_str().unwrap());

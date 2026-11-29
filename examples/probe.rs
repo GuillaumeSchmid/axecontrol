@@ -1,3 +1,5 @@
+#![allow(dead_code)] // re-includes whole modules; only a slice is used
+
 //! Read-only hardware check: identify, firmware, patch name and one edit-buffer dump.
 //! Sends no writes. Saves the dump to tests/fixtures/axe3/live-editbuffer.syx.
 //! Run with the unit connected and AxeEdit closed: `cargo run --example probe`.

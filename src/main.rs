@@ -11,10 +11,13 @@ fn main() -> eframe::Result {
 
     eframe::run_native(
         "AxeControl",
-        eframe::NativeOptions::default(),
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 720.0]),
+            ..Default::default()
+        },
         Box::new(|cc| {
             ui::theme::apply(&cc.egui_ctx);
-            Ok(Box::new(ui::AxeApp::new(devmcp)))
+            Ok(Box::new(ui::AxeApp::new(devmcp, &cc.egui_ctx)))
         }),
     )
 }

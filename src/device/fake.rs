@@ -27,6 +27,7 @@ pub fn split_frames(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 enum Mode {
     /// `(request, replies)`, each consumed by the first send equal to its request.
+    #[cfg(test)]
     Script(Vec<(Vec<u8>, Vec<Vec<u8>>)>),
     /// Edit-buffer dump frames plus the name read from it.
     Preset { dump: Vec<Vec<u8>>, name: String },
@@ -51,6 +52,7 @@ impl FakeLink {
         })))
     }
 
+    #[cfg(test)]
     pub fn scripted(script: Vec<(Vec<u8>, Vec<Vec<u8>>)>) -> Self {
         Self::new(Mode::Script(script))
     }
@@ -68,6 +70,7 @@ impl FakeLink {
         }))
     }
 
+    #[cfg(test)]
     pub fn sent(&self) -> Vec<Vec<u8>> {
         self.0.lock().unwrap().sent.clone()
     }
@@ -102,6 +105,7 @@ impl Link for FakeLink {
         let mut g = self.0.lock().unwrap();
         g.sent.push(frame.to_vec());
         let replies = match &mut g.mode {
+            #[cfg(test)]
             Mode::Script(s) => match s.iter().position(|(req, _)| req == frame) {
                 Some(i) => s.remove(i).1,
                 None => vec![],

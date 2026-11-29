@@ -46,22 +46,8 @@ pub fn parse(bytes: &[u8]) -> Option<Frame<'_>> {
     })
 }
 
-/// Panics if `n > 0x3fff`; callers must range-check first.
-pub fn encode14(n: u16) -> [u8; 2] {
-    assert!(n <= 0x3fff, "encode14: {n} out of range");
-    [(n & 0x7f) as u8, (n >> 7) as u8]
-}
-
 pub fn decode14(lo: u8, hi: u8) -> u16 {
     (lo & 0x7f) as u16 | ((hi & 0x7f) as u16) << 7
-}
-
-pub fn pack_value16(v: u16) -> [u8; 3] {
-    [(v & 0x7f) as u8, ((v >> 7) & 0x7f) as u8, (v >> 14) as u8]
-}
-
-pub fn unpack_value16(b0: u8, b1: u8, b2: u8) -> u16 {
-    (b0 & 0x7f) as u16 | ((b1 & 0x7f) as u16) << 7 | ((b2 & 0x03) as u16) << 14
 }
 
 /// Sliding-window 8-to-7 pack: N raw bytes become N+1 septets. Window is 7
@@ -83,6 +69,7 @@ pub fn pack_septets(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(test)] // test oracle for the pack direction
 /// `None` unless `raw_len <= 7` and `wire` is exactly `raw_len + 1` septets.
 pub fn unpack_septets(wire: &[u8], raw_len: usize) -> Option<Vec<u8>> {
     if raw_len > 7 || wire.len() != raw_len + 1 {
@@ -107,6 +94,7 @@ pub fn pack_septets_chunked(raw: &[u8]) -> Vec<u8> {
     raw.chunks(7).flat_map(pack_septets).collect()
 }
 
+#[cfg(test)] // test oracle for the pack direction
 /// `None` unless `wire` is exactly the packed length for `raw_len` bytes.
 pub fn unpack_septets_chunked(wire: &[u8], raw_len: usize) -> Option<Vec<u8>> {
     if raw_len.checked_add(raw_len.div_ceil(7))? != wire.len() {
@@ -200,19 +188,8 @@ mod tests {
     }
 
     #[test]
-    fn encode14_bounds() {
-        assert_eq!(encode14(0x3fff), [0x7f, 0x7f]);
-        assert_eq!(encode14(475), [0x5b, 0x03]);
+    fn decode14_golden() {
         assert_eq!(decode14(0x5b, 0x03), 475);
-    }
-
-    #[test]
-    fn pack_value16_round_trip() {
-        for v in [0, 1, 0x7f, 0x80, 0xffff] {
-            let [a, b, c] = pack_value16(v);
-            assert!(a < 0x80 && b < 0x80 && c < 0x80);
-            assert_eq!(unpack_value16(a, b, c), v);
-        }
     }
 
     #[test]

@@ -1,5 +1,3 @@
-#![allow(dead_code)] // removed once the driver consumes it (Task 7)
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

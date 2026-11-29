@@ -14,11 +14,8 @@ pub const FN_SET_GET_BYPASS: u8 = 0x0a;
 pub const FN_SET_GET_CHANNEL: u8 = 0x0b;
 pub const FN_SET_GET_SCENE: u8 = 0x0c;
 pub const FN_QUERY_PATCH_NAME: u8 = 0x0d;
-pub const FN_QUERY_SCENE_NAME: u8 = 0x0e;
 pub const FN_TEMPO_TAP: u8 = 0x10;
 pub const FN_SET_GET_TEMPO: u8 = 0x14;
-pub const FN_MULTIPURPOSE_RESPONSE: u8 = 0x64;
-pub const FN_REQUEST_EDIT_BUFFER_DUMP: u8 = 0x43;
 pub const FN_REQUEST_PRESET_DUMP: u8 = 0x03;
 /// Preset-number sentinel for the edit buffer (gen3.ts `EDIT_BUFFER`).
 pub const EDIT_BUFFER: u16 = 0x3fff;
@@ -26,7 +23,6 @@ pub const FN_PARAMETER_SETGET: u8 = 0x01;
 pub const FN_DISPLAY_PAGE: u8 = 0x12;
 
 pub const SUB_ACTION_SET_TYPED: [u8; 2] = [0x09, 0x00];
-pub const SUB_ACTION_SET_CONTINUOUS: [u8; 2] = [0x52, 0x00];
 pub const SUB_ACTION_SWITCH_PRESET: [u8; 2] = [0x27, 0x00];
 pub const SUB_ACTION_SET_PRESET_NAME: u8 = 0x28;
 pub const SUB_ACTION_SET_SCENE_NAME: u8 = 0x2b;
@@ -72,35 +68,10 @@ pub fn build_set_bypass(eid: u16, bypassed: bool) -> Vec<u8> {
     frame(FN_SET_GET_BYPASS, &[a, b, bypassed as u8])
 }
 
-pub fn build_get_bypass(eid: u16) -> Vec<u8> {
-    let [a, b] = e14(eid);
-    frame(FN_SET_GET_BYPASS, &[a, b, QUERY_SENTINEL])
-}
-
-/// `(effect id, bypassed)`.
-pub fn parse_bypass(bytes: &[u8]) -> Option<(u16, bool)> {
-    match payload_of(bytes, FN_SET_GET_BYPASS)? {
-        [a, b, dd, ..] => Some((decode14(*a, *b), dd & 1 != 0)),
-        _ => None,
-    }
-}
-
 /// `ch` 0..=3 = A..D.
 pub fn build_set_channel(eid: u16, ch: u8) -> Vec<u8> {
     let [a, b] = e14(eid);
     frame(FN_SET_GET_CHANNEL, &[a, b, ch & 0x7f])
-}
-
-pub fn build_get_channel(eid: u16) -> Vec<u8> {
-    let [a, b] = e14(eid);
-    frame(FN_SET_GET_CHANNEL, &[a, b, QUERY_SENTINEL])
-}
-
-pub fn parse_channel(bytes: &[u8]) -> Option<(u16, u8)> {
-    match payload_of(bytes, FN_SET_GET_CHANNEL)? {
-        [a, b, dd, ..] => Some((decode14(*a, *b), dd & 7)),
-        _ => None,
-    }
 }
 
 pub fn build_get_scene() -> Vec<u8> {
@@ -114,19 +85,6 @@ pub fn build_set_scene(idx: u8) -> Vec<u8> {
 
 pub fn parse_scene(bytes: &[u8]) -> Option<u8> {
     payload_of(bytes, FN_SET_GET_SCENE)?.first().map(|s| s & 7)
-}
-
-/// `None` queries the current scene.
-pub fn build_query_scene_name(idx: Option<u8>) -> Vec<u8> {
-    frame(
-        FN_QUERY_SCENE_NAME,
-        &[idx.map_or(QUERY_SENTINEL, |i| i & 0x7f)],
-    )
-}
-
-pub fn parse_scene_name(bytes: &[u8]) -> Option<(u8, String)> {
-    let (idx, name) = payload_of(bytes, FN_QUERY_SCENE_NAME)?.split_first()?;
-    Some((idx & 7, decode_name(name)))
 }
 
 /// fn 0x01 name write: 32-byte space-padded name, 8-to-7 packed.
@@ -247,15 +205,7 @@ pub fn build_set_param(eid: u16, pid: u16, value: u16) -> Vec<u8> {
     param_frame(SUB_ACTION_SET_TYPED, eid, pid, pack_f32(value as f32))
 }
 
-/// Continuous SET (sub 52 00): value is `float32(normalized 0..1)`.
-pub fn build_set_param_continuous(eid: u16, pid: u16, value: f32) -> Vec<u8> {
-    param_frame(SUB_ACTION_SET_CONTINUOUS, eid, pid, pack_f32(value))
-}
-
-pub fn build_get_param(eid: u16, pid: u16) -> Vec<u8> {
-    param_frame(SUB_ACTION_SET_TYPED, eid, pid, [0; 5])
-}
-
+#[allow(dead_code)] // used in Task 11 (capture watch)
 /// `(eid, pid, value)` of a SET echo / GET reply (sub 09 00 or 52 00); the
 /// float at payload 6..11 is rounded and saturated to u16. For a discrete
 /// type selector the device's float is 0 (the name rides later in the frame).
@@ -270,10 +220,6 @@ pub fn parse_get_param(bytes: &[u8]) -> Option<(u16, u16, u16)> {
 }
 
 // ---- edit buffer / broadcast / errors ----
-
-pub fn build_request_edit_buffer_dump() -> Vec<u8> {
-    frame(FN_REQUEST_EDIT_BUFFER_DUMP, &[])
-}
 
 /// fn 0x03 `[hi7, lo7, 0]` (big-endian septets; setParam.ts `buildRequestPresetDump`).
 /// Answered by a 0x77 header, 0x78 chunks and a 0x79 footer. `EDIT_BUFFER` reads the edit buffer.
@@ -291,14 +237,6 @@ pub fn is_state_broadcast(bytes: &[u8]) -> bool {
         && bytes[..4] == [0xf0, 0x00, 0x01, 0x74]
         && bytes[4] == MODEL
         && (0x74..=0x76).contains(&bytes[5])
-}
-
-/// `(echoed fn, result code)` of a 0x64 reply.
-pub fn parse_multipurpose(bytes: &[u8]) -> Option<(u8, u8)> {
-    match payload_of(bytes, FN_MULTIPURPOSE_RESPONSE)? {
-        [f, c, ..] => Some((f & 0x7f, c & 0x7f)),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -331,18 +269,10 @@ mod tests {
         assert_eq!(build_set_bypass(66, false), h("f0000174100a4200005df7"));
     }
     #[test]
-    fn get_bypass_frame_bytes() {
-        assert_eq!(build_get_bypass(46), h("f0000174100a2e007f4ef7"));
-    }
-    #[test]
     fn set_channel_frame_bytes() {
         assert_eq!(build_set_channel(46, 0), h("f0000174100b2e000030f7"));
         assert_eq!(build_set_channel(46, 1), h("f0000174100b2e000131f7"));
         assert_eq!(build_set_channel(46, 3), h("f0000174100b2e000333f7"));
-    }
-    #[test]
-    fn get_channel_frame_bytes() {
-        assert_eq!(build_get_channel(46), h("f0000174100b2e007f4ff7"));
     }
     #[test]
     fn set_scene_frame_bytes() {
@@ -366,12 +296,6 @@ mod tests {
         assert_eq!(build_query_patch_name(), h("f0000174100d7f7f18f7"));
     }
     #[test]
-    fn query_scene_name_frame_bytes() {
-        assert_eq!(build_query_scene_name(Some(0)), h("f0000174100e001bf7"));
-        assert_eq!(build_query_scene_name(Some(7)), h("f0000174100e071cf7"));
-        assert_eq!(build_query_scene_name(None), h("f0000174100e7f64f7"));
-    }
-    #[test]
     fn tempo_tap_frame_bytes() {
         assert_eq!(build_tempo_tap(), h("f00001741010 05f7"));
     }
@@ -382,11 +306,6 @@ mod tests {
     #[test]
     fn get_tempo_frame_bytes() {
         assert_eq!(build_get_tempo(), h("f000017410147f 7f01f7"));
-    }
-    #[test]
-    fn request_edit_buffer_dump_frame_bytes() {
-        assert_eq!(build_request_edit_buffer_dump(), build(MODEL, 0x43, &[]));
-        assert_eq!(build_request_edit_buffer_dump()[5], 0x43);
     }
     #[test]
     fn request_preset_dump_frame_bytes() {
@@ -435,25 +354,6 @@ mod tests {
             as_iii("f0000174120109004200 0a00 0000000c04 00000000 5ff7")
         );
     }
-    #[test]
-    fn set_param_continuous_oracle_frames() {
-        assert_eq!(
-            build_set_param_continuous(58, 7, 0.498_408_44),
-            as_iii("f0000174110152003a000700645e7c77030000000048f7")
-        );
-        assert_eq!(
-            build_set_param_continuous(58, 7, 0.722_816_77),
-            as_iii("f0000174110152003a00070005156479030000000074f7")
-        );
-    }
-    #[test]
-    fn get_param_frame_bytes() {
-        assert_eq!(
-            build_get_param(66, 0),
-            h("f000017410010900420000000000000000000000005ff7")
-        );
-    }
-
     // subactions.test.ts name writes
     #[test]
     fn set_preset_name_empty_frame_bytes() {
@@ -524,12 +424,6 @@ mod tests {
     }
     #[test]
     fn bypass_channel_scene_tempo_round_trip() {
-        assert_eq!(parse_bypass(&build_set_bypass(46, true)), Some((46, true)));
-        assert_eq!(
-            parse_bypass(&build_set_bypass(66, false)),
-            Some((66, false))
-        );
-        assert_eq!(parse_channel(&build_set_channel(46, 3)), Some((46, 3)));
         assert_eq!(parse_scene(&build_set_scene(7)), Some(7));
         assert_eq!(parse_tempo(&build_set_tempo(120)), Some(120));
         assert_eq!(parse_tempo(&build_set_tempo(16383)), Some(16383));
@@ -544,26 +438,8 @@ mod tests {
         );
     }
     fn encode_pn(n: u16) -> Vec<u8> {
-        sysex::encode14(n).to_vec()
+        vec![(n & 0x7f) as u8, (n >> 7) as u8]
     }
-    #[test]
-    fn scene_name_parse() {
-        let mut p = vec![3u8];
-        p.extend(b"SOLO".iter().chain([0x20u8; 28].iter()));
-        assert_eq!(
-            parse_scene_name(&frame(FN_QUERY_SCENE_NAME, &p)),
-            Some((3, "SOLO".into()))
-        );
-    }
-    #[test]
-    fn multipurpose_parse() {
-        assert_eq!(
-            parse_multipurpose(&frame(0x64, &[0x0a, 0x05])),
-            Some((0x0a, 0x05))
-        );
-        assert_eq!(parse_multipurpose(&frame(0x64, &[0x0a])), None);
-    }
-
     // ---- tuner (telemetry.test.ts + FM3 fixture telemetry.expected.json) ----
     #[test]
     fn tuner_frame_bytes() {
@@ -599,29 +475,23 @@ mod tests {
     // ---- untrusted input: never panic, None on malformed ----
     #[test]
     fn parsers_reject_malformed_input() {
-        let good = build_set_bypass(46, true);
+        let good = build_set_tempo(120);
         let mut bad_cs = good.clone();
         let n = bad_cs.len();
         bad_cs[n - 2] ^= 1;
-        let wrong_fn = build_set_channel(46, 1);
-        assert_eq!(parse_bypass(&bad_cs), None);
-        assert_eq!(parse_bypass(&wrong_fn), None);
-        assert_eq!(parse_bypass(&frame(FN_SET_GET_BYPASS, &[46, 0])), None); // payload too short
-        assert_eq!(
-            parse_bypass(&build(0x11, FN_SET_GET_BYPASS, &[46, 0, 1])),
-            None
-        ); // other model
+        let wrong_fn = build_set_scene(1);
+        assert_eq!(parse_tempo(&bad_cs), None);
+        assert_eq!(parse_tempo(&wrong_fn), None);
+        assert_eq!(parse_tempo(&frame(FN_SET_GET_TEMPO, &[1])), None); // payload too short
+        assert_eq!(parse_tempo(&build(0x11, FN_SET_GET_TEMPO, &[120, 0])), None); // other model
         for n in 0..good.len() {
-            assert_eq!(parse_bypass(&good[..n]), None);
+            assert_eq!(parse_tempo(&good[..n]), None);
         }
-        let all: [fn(&[u8]) -> bool; 8] = [
-            |b| parse_channel(b).is_some(),
+        let all: [fn(&[u8]) -> bool; 5] = [
             |b| parse_scene(b).is_some(),
-            |b| parse_scene_name(b).is_some(),
             |b| parse_patch_name(b).is_some(),
             |b| parse_tempo(b).is_some(),
             |b| parse_get_param(b).is_some(),
-            |b| parse_multipurpose(b).is_some(),
             |b| is_tuner_response(b) || is_state_broadcast(b),
         ];
         for f in all {
@@ -641,7 +511,6 @@ mod tests {
     #[test]
     fn builders_never_panic_on_out_of_range() {
         let _ = build_set_bypass(u16::MAX, true);
-        let _ = build_get_param(u16::MAX, u16::MAX);
         let _ = build_set_tempo(u16::MAX);
         let _ = build_switch_preset(u16::MAX);
         let _ = build_set_scene_name(u8::MAX, "x");

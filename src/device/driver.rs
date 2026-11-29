@@ -305,19 +305,6 @@ impl Axe3Driver {
         self.send(&axe3::build_set_param(eid, pid, value))
     }
 
-    /// Normalized 0..1 write; NaN is refused, the rest clamped (gen3.ts `clamp01`).
-    pub fn set_param_continuous(&mut self, eid: u16, pid: u16, value: f32) -> Result<()> {
-        check(!value.is_nan(), "continuous value is NaN")?;
-        if !self.cat.is_writable(eid, pid, &self.calibration) {
-            return Err(DriverError::NotWritable { eid, pid });
-        }
-        self.send(&axe3::build_set_param_continuous(
-            eid,
-            pid,
-            value.clamp(0.0, 1.0),
-        ))
-    }
-
     /// Block model/type: a discrete write to the family's type selector.
     pub fn set_type(&mut self, eid: u16, value: u16) -> Result<()> {
         let (fam, _) = self
