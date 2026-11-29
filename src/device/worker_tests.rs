@@ -956,15 +956,11 @@ fn names_load_once_after_the_first_grid() {
     assert_eq!(n.len(), 512);
     assert_eq!(n[0], "Devs Gift Of Tone");
     assert_eq!(n[2], "Still Blue");
-    assert_eq!(
-        name_queries(&link),
-        513,
-        "0..=511 and the status-5 reply at 512"
-    );
+    assert_eq!(name_queries(&link), 512, "0..=511, capped at PRESET_COUNT");
     // A re-read (a broadcast-driven refresh) does not reload.
     tx.send(Command::Refresh).unwrap();
     wait(&rx, is_grid);
-    assert_eq!(name_queries(&link), 513);
+    assert_eq!(name_queries(&link), 512);
 }
 
 #[test]
@@ -977,7 +973,7 @@ fn load_preset_names_reloads() {
         matches!(e, Event::PresetNamesProgress(0)).then_some(())
     });
     assert_eq!(wait(&rx, names).len(), 512);
-    assert_eq!(name_queries(&link), 2 * 513);
+    assert_eq!(name_queries(&link), 2 * 512);
 }
 
 #[test]

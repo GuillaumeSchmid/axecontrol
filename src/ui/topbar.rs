@@ -198,8 +198,8 @@ mod tests {
 
     #[test]
     fn prev_on_zero_wraps_to_last_slot() {
-        assert_eq!(prev_preset(0, 1024), 1023);
-        assert_eq!(prev_preset(5, 1024), 4);
+        assert_eq!(prev_preset(0, 512), 511);
+        assert_eq!(prev_preset(5, 512), 4);
         // the directory size learned from the name load (512 on the owner's unit)
         assert_eq!(prev_preset(0, 512), 511);
         assert_eq!(next_preset(511, 512), 0);

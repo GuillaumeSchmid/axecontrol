@@ -24,8 +24,11 @@ const DUMP_TIMEOUT: Duration = Duration::from_millis(5000);
 const DUMP_QUIET: Duration = Duration::from_millis(180);
 const DUMP_ATTEMPTS: usize = 3;
 
-/// gen3.ts `presetCount`: 1024 stored slots on the Axe-Fx III.
-pub const PRESET_COUNT: u16 = 1024;
+/// Preset slots. Upstream gen3.ts says 1024, but on the owner's Axe-Fx III (fw 33.02) the preset
+/// directory (fn 0x01 sub 0x2A) answers indexes 0..=511 and status 0x05 from 512 on, and Axe-Edit III
+/// reads 512 names: 512 is what this unit has. The name load reads at most this many (a
+/// smaller directory ends it early on its first non-zero status).
+pub const PRESET_COUNT: u16 = 512;
 const SCENES: u8 = 8;
 /// axe-fx-iii/ranges.generated.ts CONTROLLERS_TEMPO displayMin/displayMax.
 const TEMPO_BPM: std::ops::RangeInclusive<u16> = 24..=250;
@@ -404,7 +407,7 @@ impl Axe3Driver {
     }
 
     pub fn select_preset(&mut self, n: u16) -> Result<()> {
-        check(n < PRESET_COUNT, "preset out of range 0..=1023")?;
+        check(n < PRESET_COUNT, "preset out of range 0..=511")?;
         self.send(&axe3::build_switch_preset(n))
     }
 
@@ -803,13 +806,13 @@ mod tests {
         assert!(bad(d.set_scene_name(8, "x")));
         assert!(bad(d.set_tempo(23)));
         assert!(bad(d.set_tempo(251)));
-        assert!(bad(d.select_preset(1024)));
+        assert!(bad(d.select_preset(512)));
         assert!(bad(d.set_channel(46, 4)));
         assert!(bad(d.set_bypass(0xffff, true)));
         assert!(fake.sent().is_empty());
         d.set_scene(7).unwrap();
         d.set_tempo(250).unwrap();
-        d.select_preset(1023).unwrap();
+        d.select_preset(511).unwrap();
         assert_eq!(fake.sent().len(), 3);
     }
 
