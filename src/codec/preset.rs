@@ -10,7 +10,7 @@ const FUNC_FOOTER: u8 = 0x79;
 pub const HEADER_LEN: usize = 13;
 pub const CHUNK_LEN: usize = 3082;
 pub const FOOTER_LEN: usize = 11;
-pub const CHUNKS_PER_PRESET: usize = 16;
+const CHUNKS_PER_PRESET: usize = 16;
 
 const CRC_OFFSET: usize = 0x04;
 const DECOMP_SIZE_OFFSET: usize = 0x48;
@@ -28,6 +28,7 @@ pub struct PresetDump {
 
 #[derive(Debug, Clone)]
 pub struct RawPatch {
+    /// Callers must treat `false` as a failed read (e.g. a dropped chunk) and retry.
     pub crc_valid: bool,
     pub empty: bool,
     pub body: Vec<u8>,
@@ -218,6 +219,12 @@ fn huffman_uncompress(data: &[u8], output_size: usize) -> Result<Vec<u8>, Decode
             out.push(*v);
         }
     }
+    if out.len() < output_size {
+        return Err(DecodeError::Huffman(format!(
+            "body short: got {} of {output_size} bytes",
+            out.len()
+        )));
+    }
     Ok(out)
 }
 
@@ -275,7 +282,10 @@ pub fn decode_raw_patch(chunks: &[Vec<u8>]) -> Result<RawPatch, DecodeError> {
     let crc_valid = stored == usize::from(compute_raw_patch_crc(&raw));
     let decomp = u16le(&raw, DECOMP_SIZE_OFFSET);
     let comp = u16le(&raw, COMP_SIZE_OFFSET);
-    let start = BODY_OFFSET.min(raw.len());
+    if raw.len() < BODY_OFFSET + comp {
+        return Err(DecodeError::BadLength(raw.len()));
+    }
+    let start = BODY_OFFSET;
     let comp_data = &raw[start..(BODY_OFFSET + comp).min(raw.len())];
     let body = huffman_uncompress(comp_data, decomp)?;
     Ok(RawPatch {
@@ -340,19 +350,93 @@ mod tests {
         assert!(p.empty && p.body.is_empty() && !p.crc_valid);
     }
 
+    /// Septet-pack `raw` into 16 chunks of 3074 bytes (2-byte discriminator + 1024 words).
+    fn chunks_from_raw(raw: &[u8]) -> Vec<Vec<u8>> {
+        let mut raw = raw.to_vec();
+        raw.resize(16 * 2048, 0);
+        raw.chunks(2048)
+            .map(|c| {
+                let mut v = vec![0u8, 0];
+                for w in c.chunks(2) {
+                    let x = u32::from(w[0]) | (u32::from(w[1]) << 8);
+                    v.extend([
+                        (x & 0x7f) as u8,
+                        ((x >> 7) & 0x7f) as u8,
+                        ((x >> 14) & 0x7f) as u8,
+                    ]);
+                }
+                v
+            })
+            .collect()
+    }
+
+    fn raw_with_sizes(decomp: u16, comp: u16, stream: &[u8]) -> Vec<u8> {
+        let mut raw = vec![0u8; BODY_OFFSET];
+        raw[8] = b'x';
+        raw[DECOMP_SIZE_OFFSET..][..2].copy_from_slice(&decomp.to_le_bytes());
+        raw[COMP_SIZE_OFFSET..][..2].copy_from_slice(&comp.to_le_bytes());
+        raw.extend(stream);
+        raw
+    }
+
     #[test]
-    fn hostile_input_never_panics() {
-        for n in 0..40 {
-            let _ = parse_preset_dump(&SYX[..n], MODEL);
+    fn dropped_chunk_errors() {
+        let d = parse_preset_dump(SYX, MODEL).unwrap();
+        for i in 0..d.chunks.len() {
+            let mut c = d.chunks.clone();
+            c.remove(i);
+            let r = decode_raw_patch(&c);
+            // Exact for this fixture: the compressed stream spans chunks 0..=2.
+            match i {
+                0 => assert_eq!(r.unwrap_err(), DecodeError::BadLength(30720)),
+                1 | 2 => assert!(matches!(r, Err(DecodeError::Huffman(_))), "drop {i}"),
+                // padding chunks: body intact, but CRC covers the whole image
+                _ => {
+                    let p = r.unwrap();
+                    assert!(!p.crc_valid && p.body.len() == 13028, "drop {i}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn all_zero_comp_stream_with_nonzero_sizes_errors() {
+        let raw = raw_with_sizes(100, 10, &[0u8; 10]);
+        assert!(matches!(
+            decode_raw_patch(&chunks_from_raw(&raw)),
+            Err(DecodeError::Huffman(_))
+        ));
+    }
+
+    #[test]
+    fn huge_decomp_tiny_comp_errors() {
+        // tree: internal(0), leaf(1)+0x41, leaf(1)+0x42 -> bits 0 1 01000001 1 01000010
+        let stream = [0b0101_0000, 0b0110_1010, 0b0001_0000];
+        let raw = raw_with_sizes(60000, 3, &stream);
+        assert!(matches!(
+            decode_raw_patch(&chunks_from_raw(&raw)),
+            Err(DecodeError::Huffman(_))
+        ));
+    }
+
+    #[test]
+    fn comp_beyond_raw_is_bad_length() {
+        let raw = raw_with_sizes(10, 60000, &[]);
+        assert!(matches!(
+            decode_raw_patch(&chunks_from_raw(&raw)),
+            Err(DecodeError::BadLength(_))
+        ));
+    }
+
+    #[test]
+    fn truncation_sweep_never_panics_and_errors() {
+        for n in 0..SYX.len() {
+            assert!(parse_preset_dump(&SYX[..n], MODEL).is_err(), "cut at {n}");
+        }
+        assert!(parse_preset_dump(SYX, MODEL).is_ok());
         assert_eq!(
             parse_preset_dump(SYX, 0x11).unwrap_err(),
             DecodeError::WrongModel(0x10)
         );
-        let _ = decode_raw_patch(&[vec![], vec![1], vec![0x7f; 3074]]);
-        let d = parse_preset_dump(SYX, MODEL).unwrap();
-        let mut c = d.chunks.clone();
-        c[0][2 + 3 * 0x25] = 0x7f; // corrupt a size field
-        let _ = decode_raw_patch(&c);
     }
 }
