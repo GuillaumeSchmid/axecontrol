@@ -1,3 +1,5 @@
+mod calibration;
+mod catalog;
 mod codec;
 mod ui;
 
