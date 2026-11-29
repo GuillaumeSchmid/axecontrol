@@ -34,9 +34,8 @@ fn note_cents(hz: f32) -> Option<(String, f32)> {
 
 pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Sender<Command>) {
     // Wraps so tempo, tap and tuner stay on screen at 1280 px with long scene names;
-    // disabled while disconnected, since nothing would be sent.
-    let connected = st.is_connected();
-    ui.add_enabled_ui(connected, |ui| {
+    // disabled while disconnected or walking (`AppState::can_write`).
+    ui.add_enabled_ui(st.can_write(), |ui| {
         ui.horizontal_wrapped(|ui| {
             for i in 0..8u8 {
                 scene_button(ui, st, t, i, tx);

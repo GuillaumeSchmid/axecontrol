@@ -176,7 +176,10 @@ fn watch(
             if cat.is_writable(eid, pid, cal) {
                 ui.colored_label(ACCENT, "writable");
             } else if ui
-                .dev_button(format!("capture.verify.{eid}.{pid}"), "Mark verified")
+                .add_enabled_ui(st.walk.is_none(), |ui| {
+                    ui.dev_button(format!("capture.verify.{eid}.{pid}"), "Mark verified")
+                })
+                .inner
                 .clicked()
             {
                 cal.verified.insert((fam.family.clone(), pid));

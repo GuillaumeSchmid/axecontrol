@@ -69,7 +69,7 @@ pub fn show(
     let mut connect = false;
     let mut committed = None;
     let mut switched = false;
-    let connected = st.is_connected();
+    let writable = st.can_write();
     ui.horizontal_wrapped(|ui| {
         let (label, status) = match &st.connection {
             ConnState::Connected { .. } => ("Reconnect", "Connected".to_string()),
@@ -95,8 +95,8 @@ pub fn show(
         }
         ui.separator();
         if let Some((n, name)) = &st.preset {
-            // Disabled while disconnected: nothing would be sent.
-            ui.add_enabled_ui(connected, |ui| {
+            // Disabled while disconnected or walking (`AppState::can_write`).
+            ui.add_enabled_ui(writable, |ui| {
                 let mut select = None;
                 if ui.dev_button("topbar.preset_prev", "<").clicked() {
                     select = Some(prev_preset(*n));

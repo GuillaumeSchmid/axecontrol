@@ -69,6 +69,12 @@ impl AppState {
         matches!(self.connection, ConnState::Connected { .. })
     }
 
+    /// Write controls are live only while connected and no definition walk runs: a write
+    /// sent during the walk would only queue behind it and fire when it ends.
+    pub fn can_write(&self) -> bool {
+        self.is_connected() && self.walk.is_none()
+    }
+
     /// The banner shown while the definition walk runs.
     pub fn walk_banner(&self) -> Option<String> {
         let (done, n) = self.walk?;
@@ -407,6 +413,25 @@ mod tests {
             });
             assert!(s.stale.is_empty());
         }
+    }
+
+    #[test]
+    fn writes_are_gated_on_connection_and_walk() {
+        let mut s = AppState::default();
+        assert!(!s.can_write(), "disconnected");
+        s = connected();
+        assert!(s.can_write());
+        s.apply(Event::WalkProgress {
+            index: 0,
+            count: 166,
+            records: 0,
+        });
+        assert!(!s.can_write(), "walking");
+        s.apply(Event::CatalogReady {
+            firmware: (33, 1),
+            walked: true,
+        });
+        assert!(s.can_write());
     }
 
     #[test]
