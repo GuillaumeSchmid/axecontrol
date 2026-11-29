@@ -106,7 +106,7 @@ impl eframe::App for AxeApp {
                 &mut self.state,
                 &mut self.capture,
                 &mut self.calibration,
-                catalog::axe3(),
+                catalog::current(),
                 &self.tx,
             );
             egui::CentralPanel::default().show(ui, |ui| self.central(ui));
@@ -144,7 +144,7 @@ impl AxeApp {
         block::show(
             ui,
             &mut self.state,
-            catalog::axe3(),
+            catalog::current(),
             &self.calibration,
             &self.tx,
         );

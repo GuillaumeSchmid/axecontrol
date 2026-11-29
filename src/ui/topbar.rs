@@ -85,7 +85,7 @@ pub fn show(
             ui.dev_label("topbar.port", port.as_str());
             let fw = format!("{}.{:02}", firmware.0, firmware.1);
             ui.dev_label("topbar.firmware", format!("fw {fw}"));
-            let base = &catalog::axe3().firmware_baseline;
+            let base = &catalog::current().firmware_baseline;
             if shows_catalog_badge(*firmware, base) {
                 ui.dev_label(
                     "topbar.catalog_badge",

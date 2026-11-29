@@ -377,7 +377,7 @@ impl Worker {
         };
         self.drv = Some(Axe3Driver::new(
             link,
-            catalog::axe3(),
+            catalog::current(),
             self.calibration.clone(),
         ));
         self.apply_tap();

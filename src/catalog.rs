@@ -1,9 +1,10 @@
 //! Axe-Fx III tables exported from upstream by `tools/export-catalog/export.ts`.
 
 use crate::calibration::Calibration;
+use crate::device::walk::WalkRecord;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,7 +104,7 @@ struct CatalogFile {
     params: Vec<ParamDef>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Catalog {
     pub firmware_baseline: String,
     pub families: Vec<EffectFamily>,
@@ -133,7 +134,7 @@ struct Overlay {
     families: BTreeMap<String, FamilyOverlay>,
 }
 
-/// The catalog the app uses: the 32.6 tables updated by the live walk of firmware 33.02
+/// The 32.6 tables updated by the live walk of firmware 33.02
 /// (assets/axe3/live/overlay-33.02.json): new and relabelled enums, new params, changed ranges;
 /// params the unit answers as typecode-0 placeholders are dropped (never shown, never written).
 pub fn axe3() -> &'static Catalog {
@@ -149,7 +150,32 @@ pub fn axe3() -> &'static Catalog {
 }
 
 /// The untouched 32.6 tables upstream's decode goldens were made with.
-#[allow(dead_code)] // used in Task 2
+/// Catalog the app reads: starts as `axe3()`; swapped once a walk cache is loaded.
+pub fn current() -> &'static Catalog {
+    *current_lock().read().unwrap()
+}
+
+#[allow(dead_code)] // wired into the connect flow by the next task
+pub fn set_current(c: &'static Catalog) {
+    *current_lock().write().unwrap() = c;
+}
+
+fn current_lock() -> &'static RwLock<&'static Catalog> {
+    static CURRENT: OnceLock<RwLock<&'static Catalog>> = OnceLock::new();
+    CURRENT.get_or_init(|| RwLock::new(axe3()))
+}
+
+/// Catalog to use before (or without) a walk: the embedded 33.02 overlay only for firmware 33.02.
+#[allow(dead_code)] // wired into the connect flow by the next task
+pub fn fallback_for(firmware: (u8, u8)) -> &'static Catalog {
+    if firmware == (33, 2) {
+        axe3()
+    } else {
+        axe3_base()
+    }
+}
+
+#[allow(dead_code)] // wired into the connect flow by the next task
 pub fn axe3_base() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(load_base)
@@ -161,7 +187,10 @@ fn apply_overlay(c: &mut Catalog, o: Overlay) {
     for (fam, f) in o.families {
         let ranges = t.ranges.entry(fam.clone()).or_default();
         ranges.extend(f.ranges);
-        t.enum_overrides.entry(fam.clone()).or_default().extend(f.enums);
+        t.enum_overrides
+            .entry(fam.clone())
+            .or_default()
+            .extend(f.enums);
         let params = t.params_by_family.entry(fam.clone()).or_default();
         for (pid, p) in f.params {
             params.push(TableParam {
@@ -188,6 +217,122 @@ fn apply_overlay(c: &mut Catalog, o: Overlay) {
             c.params.retain(|p| !(p.family == fam && p.param_id == pid));
         }
     }
+}
+
+/// Catalog for `firmware` from a live walk: `tools/live-walk/overlay.py` applied directly (see its
+/// header for the rules). Differs: every walked id counts, blocks 3..=34 are MOD.
+/// ponytail: the result is leaked by callers (`Box::leak`), once per firmware per run.
+#[allow(dead_code)] // wired into the connect flow by the next task
+pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkRecord]) -> Catalog {
+    const KNOB_TC: u32 = 82;
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 + 1e-4 * a.abs().max(b.abs());
+    let t = &base.block_param_model.tables;
+    let mut by_block: BTreeMap<u16, Vec<&WalkRecord>> = BTreeMap::new();
+    for r in records {
+        by_block.entry(r.block).or_default().push(r);
+    }
+    let mut done = std::collections::BTreeSet::new();
+    let mut o = Overlay {
+        firmware_baseline: format!("{}.{}", firmware.0, firmware.1),
+        families: BTreeMap::new(),
+    };
+    for (block, mut recs) in by_block {
+        let fam = if (3..=34).contains(&block) {
+            Some("MOD".to_string())
+        } else {
+            base.family_for_effect(block).map(|(f, _)| f.family.clone())
+        };
+        let Some(fam) = fam else { continue };
+        if !done.insert(fam.clone()) || !t.ranges.contains_key(&fam) {
+            continue;
+        }
+        recs.sort_by_key(|r| r.id);
+        let ranges = &t.ranges[&fam];
+        let enums = t.enum_overrides.get(&fam);
+        let known = |pid: u16| {
+            ranges.contains_key(&pid)
+                || t.params_by_family
+                    .get(&fam)
+                    .is_some_and(|v| v.iter().any(|p| p.param_id == pid))
+        };
+        let mut f = FamilyOverlay::default();
+        for r in recs {
+            let row = ranges.get(&r.id);
+            if r.tc == 0 && r.labels.is_none() {
+                if row.is_some() {
+                    f.retired.push(r.id);
+                }
+                continue;
+            }
+            // device min/max are raw; the catalog stores them times the range row's scale
+            let scale = row
+                .and_then(|w| w.scale)
+                .filter(|s| *s != 0.0)
+                .unwrap_or(1.0);
+            let (min, max) = (f64::from(r.min) * scale, f64::from(r.max) * scale);
+            if let Some(labels) = &r.labels {
+                if enums.and_then(|e| e.get(&r.id.to_string())) != Some(labels) {
+                    f.enums.insert(r.id.to_string(), labels.clone());
+                }
+                if row.is_none_or(|w| w.enum_count.is_some_and(|n| n as usize != labels.len())) {
+                    f.ranges.insert(
+                        r.id,
+                        RangeRow {
+                            display_min: 0.0,
+                            display_max: (labels.len() - 1) as f64,
+                            typecode: Some(r.tc),
+                            kind: Some("enum".into()),
+                            enum_count: Some(labels.len() as u32),
+                            ..Default::default()
+                        },
+                    );
+                }
+            } else if let Some(row) = row {
+                if r.tc != KNOB_TC && !(close(min, row.display_min) && close(max, row.display_max))
+                {
+                    f.ranges.insert(
+                        r.id,
+                        RangeRow {
+                            display_min: min,
+                            display_max: max,
+                            ..row.clone()
+                        },
+                    );
+                }
+            } else {
+                f.ranges.insert(
+                    r.id,
+                    RangeRow {
+                        display_min: min,
+                        display_max: max,
+                        typecode: Some(r.tc),
+                        kind: Some("float".into()),
+                        scale: Some(1.0),
+                        ..Default::default()
+                    },
+                );
+            }
+            if !known(r.id) {
+                f.params.insert(
+                    r.id,
+                    NewParam {
+                        name: format!("{fam}_P{}", r.id),
+                        unit: r.unit.clone().unwrap_or_default(),
+                    },
+                );
+            }
+        }
+        if !(f.enums.is_empty()
+            && f.ranges.is_empty()
+            && f.params.is_empty()
+            && f.retired.is_empty())
+        {
+            o.families.insert(fam, f);
+        }
+    }
+    let mut c = base.clone();
+    apply_overlay(&mut c, o);
+    c
 }
 
 fn load_base() -> Catalog {
@@ -253,7 +398,11 @@ mod tests {
         assert_eq!(t.enum_overrides["CABINET"]["85"].len(), 58); // DynaCab
         // new Filter params decode and are known to the catalog
         assert!(t.ranges["FILTER"].contains_key(&41));
-        assert!(t.params_by_family["FILTER"].iter().any(|p| p.param_id == 41));
+        assert!(
+            t.params_by_family["FILTER"]
+                .iter()
+                .any(|p| p.param_id == 41)
+        );
         // Amp high cut is a placeholder on 33.02: gone from ranges and params
         assert!(!t.ranges["DISTORT"].contains_key(&7));
         assert!(!c.params_for("DISTORT").any(|p| p.param_id == 7));
@@ -286,5 +435,147 @@ mod tests {
         cal.verified.insert(("VOCODER".into(), 3));
         assert!(c.is_writable(134, 3, &cal));
         assert!(!c.is_writable(134, 4, &cal));
+    }
+
+    fn records_from_defs() -> Vec<WalkRecord> {
+        let v: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../assets/axe3/live/defs-33.02.json")).unwrap();
+        let base = axe3_base();
+        let mut out = vec![];
+        for (block, b) in v["blocks"].as_object().unwrap() {
+            let block: u16 = block.parse().unwrap();
+            let fam = if (3..=34).contains(&block) {
+                Some("MOD".to_string())
+            } else {
+                base.family_for_effect(block).map(|(f, _)| f.family.clone())
+            };
+            for p in b["params"].as_array().unwrap() {
+                let id = p["pid"].as_u64().unwrap() as u16;
+                // defs min/max are already times the base row's scale: undo it
+                let scale = fam
+                    .as_ref()
+                    .and_then(|f| base.block_param_model.tables.ranges.get(f))
+                    .and_then(|r| r.get(&id))
+                    .and_then(|r| r.scale)
+                    .filter(|s| *s != 0.0)
+                    .unwrap_or(1.0);
+                let f = |k: &str| p[k].as_f64().map_or(0.0, |x| (x / scale) as f32);
+                out.push(WalkRecord {
+                    block,
+                    id,
+                    tc: p["typecode"].as_u64().unwrap() as u32,
+                    min: f("min"),
+                    max: f("max"),
+                    def: 0.0,
+                    step: 0.0,
+                    labels: p.get("labels").map(|l| {
+                        l.as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|x| x.as_str().unwrap().into())
+                            .collect()
+                    }),
+                    unit: p["unit"].as_str().map(Into::into),
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn catalog_from_walk_matches_overlay_for_33_02() {
+        let c = catalog_from_walk(axe3_base(), (33, 2), &records_from_defs());
+        assert_eq!(c.firmware_baseline, "33.2");
+        let t = &c.block_param_model.tables;
+        assert_eq!(t.enum_overrides["REVERB"]["0"][0], "Room: Small Room");
+        assert!(t.enum_overrides["PHASER"]["0"].contains(&"FAS Vibe II".to_string()));
+        assert_eq!(t.enum_overrides["CABINET"]["85"].len(), 58);
+        assert!(t.ranges["FILTER"].contains_key(&41));
+        assert!(!t.ranges["DISTORT"].contains_key(&7));
+        let o = fallback_for((33, 2));
+        let ot = &o.block_param_model.tables;
+        for (fam, e) in &t.enum_overrides {
+            for (k, v) in e {
+                assert_eq!(
+                    Some(v),
+                    ot.enum_overrides.get(fam).and_then(|x| x.get(k)),
+                    "{fam}/{k}"
+                );
+            }
+        }
+        assert_eq!(
+            t.enum_overrides.keys().collect::<Vec<_>>(),
+            ot.enum_overrides.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            t.ranges.keys().collect::<Vec<_>>(),
+            ot.ranges.keys().collect::<Vec<_>>()
+        );
+        for (fam, r) in &t.ranges {
+            assert_eq!(
+                r.keys().collect::<Vec<_>>(),
+                ot.ranges[fam].keys().collect::<Vec<_>>(),
+                "{fam}"
+            );
+            for (pid, row) in r {
+                let orow = &ot.ranges[fam][pid];
+                assert!(
+                    (row.display_min - orow.display_min).abs()
+                        < 1e-3 * (1.0 + orow.display_min.abs()),
+                    "{fam}/{pid}"
+                );
+                assert!(
+                    (row.display_max - orow.display_max).abs()
+                        < 1e-3 * (1.0 + orow.display_max.abs()),
+                    "{fam}/{pid}"
+                );
+            }
+        }
+        assert_eq!(c.params.len(), o.params.len());
+    }
+
+    #[test]
+    fn extended_ids_become_params() {
+        let r = WalkRecord {
+            block: 2,
+            id: 250,
+            tc: 1329,
+            min: 0.0,
+            max: 10.0,
+            def: 0.0,
+            step: 0.0,
+            labels: None,
+            unit: Some("%".into()),
+        };
+        assert!(
+            !axe3_base()
+                .params_for("CONTROLLERS")
+                .any(|p| p.param_id == 250)
+        );
+        let c = catalog_from_walk(axe3_base(), (40, 1), &[r]);
+        assert_eq!(c.firmware_baseline, "40.1");
+        let p = c
+            .params_for("CONTROLLERS")
+            .find(|p| p.param_id == 250)
+            .unwrap();
+        assert_eq!((p.key.as_str(), p.unit.as_str()), ("CONTROLLERS_P250", "%"));
+        assert!(c.block_param_model.tables.ranges["CONTROLLERS"].contains_key(&250));
+    }
+
+    #[test]
+    fn fallback_only_overlays_33_02() {
+        assert_eq!(fallback_for((33, 2)).firmware_baseline, "33.2");
+        assert_eq!(fallback_for((34, 0)).firmware_baseline, "32.6");
+    }
+
+    #[test]
+    fn current_swaps() {
+        let before = current();
+        // same content, distinct identity: parallel tests reading current() are unaffected
+        let other: &'static Catalog = Box::leak(Box::new(before.clone()));
+        set_current(other);
+        assert!(std::ptr::eq(current(), other));
+        set_current(before);
+        assert!(std::ptr::eq(current(), before));
     }
 }

@@ -1,5 +1,6 @@
 mod calibration;
 mod catalog;
+mod catalog_store;
 mod codec;
 mod device;
 mod ui;
