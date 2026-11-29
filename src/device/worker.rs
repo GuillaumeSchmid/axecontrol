@@ -6,9 +6,9 @@ use super::driver::{Axe3Driver, DriverError};
 use super::link::{Dir, Link, LinkError};
 use crate::calibration::Calibration;
 use crate::catalog;
-use crate::codec::axe3::is_state_broadcast;
 use crate::codec::block_params::DecodedBlock;
 use crate::codec::body::PresetBody;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,8 @@ pub enum Event {
     Scene(u8),
     Tempo(u16),
     TunerHz(f32),
+    /// The write was sent; the device does not acknowledge writes, so this is not a
+    /// device acknowledgement.
     ParamAck {
         eid: u16,
         pid: u16,
@@ -77,6 +79,9 @@ pub enum Event {
     },
 }
 
+/// Called after every emitted event, from the worker thread and the capture tap.
+pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
 pub type MakeLink = Box<dyn Fn() -> Result<Box<dyn Link>, LinkError> + Send>;
 
 /// Loop intervals; tests shrink them.
@@ -87,6 +92,8 @@ pub(crate) struct Timing {
     pub tuner: Duration,
     /// Tempo and scene polls.
     pub slow: Duration,
+    /// Refresh this long after the last broadcast seen.
+    pub debounce: Duration,
 }
 
 impl Default for Timing {
@@ -95,55 +102,52 @@ impl Default for Timing {
             idle: Duration::from_millis(20),
             tuner: Duration::from_millis(50),
             slow: Duration::from_secs(1),
+            debounce: Duration::from_millis(100),
         }
     }
 }
 
-pub fn spawn(
-    make_link: MakeLink,
-    repaint: Box<dyn Fn() + Send>,
-) -> (Sender<Command>, Receiver<Event>) {
+pub fn spawn(make_link: MakeLink, repaint: Repaint) -> (Sender<Command>, Receiver<Event>) {
     spawn_with(make_link, repaint, Timing::default())
 }
 
 pub(crate) fn spawn_with(
     make_link: MakeLink,
-    repaint: Box<dyn Fn() + Send>,
+    repaint: Repaint,
     timing: Timing,
 ) -> (Sender<Command>, Receiver<Event>) {
     let (cmd_tx, cmd_rx) = mpsc::channel();
+    (cmd_tx, start(cmd_rx, make_link, repaint, timing))
+}
+
+/// Start the worker on an existing command channel (tests pre-fill it).
+pub(crate) fn start(
+    cmd_rx: Receiver<Command>,
+    make_link: MakeLink,
+    repaint: Repaint,
+    timing: Timing,
+) -> Receiver<Event> {
     let (ev_tx, ev_rx) = mpsc::channel();
-    let now = Instant::now();
-    let w = Worker {
-        cmd_rx,
-        ev_tx,
-        repaint,
-        make_link,
-        timing,
-        drv: None,
-        capture: false,
-        tuner: false,
-        refresh: false,
-        alive: true,
-        last_tempo: None,
-        last_scene: None,
-        next_tuner: now,
-        next_slow: now,
-    };
+    let w = Worker::new(cmd_rx, ev_tx, make_link, repaint, timing);
     std::thread::spawn(move || w.run());
-    (cmd_tx, ev_rx)
+    ev_rx
 }
 
 struct Worker {
     cmd_rx: Receiver<Command>,
     ev_tx: Sender<Event>,
-    repaint: Box<dyn Fn() + Send>,
+    repaint: Repaint,
     make_link: MakeLink,
     timing: Timing,
     drv: Option<Axe3Driver>,
     capture: bool,
     tuner: bool,
-    refresh: bool,
+    /// When to re-read the preset (debounced broadcasts, explicit requests).
+    refresh_at: Option<Instant>,
+    /// One "not connected" error per drained batch.
+    not_connected_reported: bool,
+    /// Consecutive failed polls: tuner, tempo, scene.
+    poll_fails: [u8; 3],
     /// False once the UI dropped the event receiver.
     alive: bool,
     last_tempo: Option<u16>,
@@ -152,13 +156,14 @@ struct Worker {
     next_slow: Instant,
 }
 
-/// Fold `SetParam`s onto the first one for the same `(eid, pid)` (last value wins);
-/// everything else keeps its place.
+/// Fold consecutive `SetParam`s for the same `(eid, pid)` (last value wins, first slot kept).
+/// Any other command is a barrier: it may change what a later write means (channel, type).
 fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
     let mut out: Vec<Command> = Vec::with_capacity(cmds.len());
+    let mut group = 0; // start of the current run of SetParams
     for c in cmds {
         if let Command::SetParam { eid, pid, value } = c {
-            let prev = out.iter_mut().find_map(|o| match o {
+            let prev = out[group..].iter_mut().find_map(|o| match o {
                 Command::SetParam {
                     eid: e,
                     pid: p,
@@ -170,6 +175,8 @@ fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
                 *v = value;
                 continue;
             }
+        } else {
+            group = out.len() + 1;
         }
         out.push(c);
     }
@@ -177,6 +184,34 @@ fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
 }
 
 impl Worker {
+    fn new(
+        cmd_rx: Receiver<Command>,
+        ev_tx: Sender<Event>,
+        make_link: MakeLink,
+        repaint: Repaint,
+        timing: Timing,
+    ) -> Self {
+        let now = Instant::now();
+        Worker {
+            cmd_rx,
+            ev_tx,
+            repaint,
+            make_link,
+            timing,
+            drv: None,
+            capture: false,
+            tuner: false,
+            refresh_at: None,
+            not_connected_reported: false,
+            poll_fails: [0; 3],
+            alive: true,
+            last_tempo: None,
+            last_scene: None,
+            next_tuner: now,
+            next_slow: now,
+        }
+    }
+
     fn run(mut self) {
         while self.alive {
             let mut batch = Vec::new();
@@ -193,6 +228,7 @@ impl Worker {
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
+            self.not_connected_reported = false;
             let idle = if batch.is_empty() {
                 self.timing.idle
             } else {
@@ -204,9 +240,9 @@ impl Worker {
             if self.drv.is_some() {
                 self.listen(idle);
             }
-            if self.drv.is_some() && self.refresh {
-                self.refresh = false;
-                self.reread();
+            if self.drv.is_some() && self.refresh_at.is_some_and(|t| Instant::now() >= t) {
+                self.refresh_at = None;
+                self.reread(); // a broadcast during the dump re-arms refresh_at
             }
             if self.drv.is_some() {
                 self.poll();
@@ -231,7 +267,9 @@ impl Worker {
     }
 
     fn with<T>(&mut self, f: impl FnOnce(&mut Axe3Driver) -> Result<T, DriverError>) -> Option<T> {
-        match f(self.drv.as_mut()?) {
+        let r = f(self.drv.as_mut()?);
+        self.note_broadcast();
+        match r {
             Ok(v) => Some(v),
             Err(e) => {
                 self.fail(e);
@@ -240,15 +278,24 @@ impl Worker {
         }
     }
 
+    /// Arm the debounced refresh if the driver saw a state broadcast (in any request or idle read).
+    fn note_broadcast(&mut self) {
+        if self.drv.as_mut().is_some_and(|d| d.take_broadcast()) {
+            self.refresh_at = Some(Instant::now() + self.timing.debounce);
+        }
+    }
+
     fn apply_tap(&mut self) {
         let tap = self.capture.then(|| {
             let tx = self.ev_tx.clone();
+            let repaint = self.repaint.clone();
             Box::new(move |dir, bytes: &[u8]| {
                 let _ = tx.send(Event::Frame {
                     dir,
                     at: Instant::now(),
                     bytes: bytes.to_vec(),
                 });
+                repaint();
             }) as super::driver::Tap
         });
         if let Some(d) = self.drv.as_mut() {
@@ -275,6 +322,8 @@ impl Worker {
             return;
         };
         self.tuner = false;
+        self.refresh_at = None;
+        self.poll_fails = [0; 3];
         self.last_tempo = None;
         self.last_scene = None;
         let now = Instant::now();
@@ -293,6 +342,8 @@ impl Worker {
         if let Some((number, name)) = self.with(|d| d.preset_ref()) {
             self.emit(Event::Preset { number, name });
         }
+        // ponytail: commands are not read during a dump (worst case 3 x 5 s, about 16 s);
+        // check cmd_rx between retries if that hurts.
         if let Some((body, blocks)) = self.with(|d| d.grid()) {
             self.emit(Event::Grid { body, blocks });
         }
@@ -312,11 +363,17 @@ impl Worker {
                 }
                 return;
             }
-            _ if self.drv.is_none() => return self.emit(Event::Error("not connected".into())),
+            _ if self.drv.is_none() => {
+                if !self.not_connected_reported {
+                    self.not_connected_reported = true;
+                    self.emit(Event::Error("not connected".into()));
+                }
+                return;
+            }
             _ => {}
         }
         match c {
-            Command::Refresh => self.refresh = true,
+            Command::Refresh => self.refresh_at = Some(Instant::now()),
             Command::SetParam { eid, pid, value } => {
                 if self.with(|d| d.set_param(eid, pid, value)).is_some() {
                     self.emit(Event::ParamAck { eid, pid, value });
@@ -337,9 +394,15 @@ impl Worker {
             Command::SetSceneName(i, n) => {
                 self.with(|d| d.set_scene_name(i, &n));
             }
-            Command::SelectPreset(n) => self.refresh |= self.with(|d| d.select_preset(n)).is_some(),
+            Command::SelectPreset(n) => {
+                if self.with(|d| d.select_preset(n)).is_some() {
+                    self.refresh_at = Some(Instant::now());
+                }
+            }
             Command::SetPresetName(n) => {
-                self.refresh |= self.with(|d| d.set_preset_name(&n)).is_some()
+                if self.with(|d| d.set_preset_name(&n)).is_some() {
+                    self.refresh_at = Some(Instant::now());
+                }
             }
             Command::SetTempo(b) => {
                 self.with(|d| d.set_tempo(b));
@@ -357,33 +420,32 @@ impl Worker {
     }
 
     /// Wait up to `wait` for an unsolicited frame, then take whatever else is queued;
-    /// a burst of broadcasts is one refresh.
+    /// the driver notes broadcasts (see `note_broadcast`).
     fn listen(&mut self, wait: Duration) {
         let mut wait = wait;
-        while let Some(f) = self.with(|d| d.recv_idle(wait)).flatten() {
-            self.refresh |= is_state_broadcast(&f);
+        while self.with(|d| d.recv_idle(wait)).flatten().is_some() {
             wait = Duration::ZERO;
         }
     }
 
     /// Tuner at 20 Hz while on; tempo and scene every second, emitted when changed.
-    /// Poll timeouts are silent (the next poll retries); only a dead link is reported.
+    /// A poll failure is reported once after 3 in a row; a dead link at once.
     fn poll(&mut self) {
         let now = Instant::now();
         if self.tuner && now >= self.next_tuner {
             self.next_tuner = now + self.timing.tuner;
-            if let Some(hz) = self.poll_one(|d| d.tuner_hz()) {
+            if let Some(hz) = self.poll_one(0, "tuner", |d| d.tuner_hz()) {
                 self.emit(Event::TunerHz(hz));
             }
         }
         if self.drv.is_some() && now >= self.next_slow {
             self.next_slow = now + self.timing.slow;
-            if let Some(t) = self.poll_one(|d| d.get_tempo())
+            if let Some(t) = self.poll_one(1, "tempo", |d| d.get_tempo())
                 && self.last_tempo.replace(t) != Some(t)
             {
                 self.emit(Event::Tempo(t));
             }
-            if let Some(s) = self.poll_one(|d| d.get_scene())
+            if let Some(s) = self.poll_one(2, "scene", |d| d.get_scene())
                 && self.last_scene.replace(s) != Some(s)
             {
                 self.emit(Event::Scene(s));
@@ -393,16 +455,32 @@ impl Worker {
 
     fn poll_one<T>(
         &mut self,
+        kind: usize,
+        what: &str,
         f: impl FnOnce(&mut Axe3Driver) -> Result<T, DriverError>,
     ) -> Option<T> {
         let r = f(self.drv.as_mut()?);
+        self.note_broadcast();
+        self.note_poll(kind, what, r)
+    }
+
+    fn note_poll<T>(&mut self, kind: usize, what: &str, r: Result<T, DriverError>) -> Option<T> {
         match r {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                self.poll_fails[kind] = 0;
+                Some(v)
+            }
             Err(e @ DriverError::Link(_)) => {
                 self.fail(e);
                 None
             }
-            Err(_) => None,
+            Err(e) => {
+                self.poll_fails[kind] = self.poll_fails[kind].saturating_add(1);
+                if self.poll_fails[kind] == 3 {
+                    self.emit(Event::Error(format!("{what} poll failing: {e}")));
+                }
+                None
+            }
         }
     }
 }
@@ -424,6 +502,8 @@ mod tests {
         fake: FakeLink,
         inject: Arc<Mutex<VecDeque<Vec<u8>>>>,
         dead: Arc<AtomicBool>,
+        /// Queue a broadcast ahead of the reply to a tempo query.
+        broadcast_on_tempo: Arc<AtomicBool>,
     }
 
     impl TestLink {
@@ -432,6 +512,7 @@ mod tests {
                 fake: FakeLink::from_preset_file("tests/fixtures/axe3/gift-of-tone.syx").unwrap(),
                 inject: Default::default(),
                 dead: Default::default(),
+                broadcast_on_tempo: Default::default(),
             }
         }
     }
@@ -440,6 +521,9 @@ mod tests {
         fn send(&mut self, frame: &[u8]) -> Result<(), LinkError> {
             if self.dead.load(Ordering::SeqCst) {
                 return Err(LinkError::Closed);
+            }
+            if self.broadcast_on_tempo.load(Ordering::SeqCst) && frame == axe3::build_get_tempo() {
+                self.inject.lock().unwrap().push_back(broadcast());
             }
             self.fake.send(frame)
         }
@@ -459,6 +543,7 @@ mod tests {
             idle: Duration::from_millis(20),
             tuner: Duration::from_millis(20),
             slow: Duration::from_secs(3600),
+            debounce: Duration::from_millis(40),
         }
     }
 
@@ -466,13 +551,13 @@ mod tests {
         let l = link.clone();
         spawn_with(
             Box::new(move || Ok(Box::new(l.clone()))),
-            Box::new(|| {}),
+            Arc::new(|| {}),
             timing,
         )
     }
 
     /// Next event matching `pick`, skipping others.
-    fn wait<R>(rx: &Receiver<Event>, pick: impl Fn(&Event) -> Option<R>) -> R {
+    fn wait<R>(rx: &Receiver<Event>, mut pick: impl FnMut(&Event) -> Option<R>) -> R {
         let end = Instant::now() + T;
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -511,50 +596,167 @@ mod tests {
         assert!(matches!(rx.recv_timeout(T).unwrap(), Event::Grid { .. }));
     }
 
+    /// Start a worker whose command queue already holds `cmds` (nothing races the drain).
+    fn start_prefilled(link: &TestLink, cmds: Vec<Command>) -> (Sender<Command>, Receiver<Event>) {
+        let (tx, cmd_rx) = mpsc::channel();
+        for c in cmds {
+            tx.send(c).unwrap();
+        }
+        let l = link.clone();
+        let make: MakeLink = Box::new(move || Ok(Box::new(l.clone())));
+        (tx, super::start(cmd_rx, make, Arc::new(|| {}), timing()))
+    }
+
+    fn sp(eid: u16, pid: u16, value: u16) -> Command {
+        Command::SetParam { eid, pid, value }
+    }
+
+    /// Frames among `want` that reached the link, in order.
+    fn sent_among(link: &TestLink, want: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        link.fake
+            .sent()
+            .into_iter()
+            .filter(|f| want.contains(f))
+            .collect()
+    }
+
     #[test]
     fn worker_coalesces_param_sets() {
         let link = TestLink::new();
-        // a long idle wait keeps the worker asleep while the burst is queued
-        let (tx, rx) = start(
+        let mut cmds = vec![Command::Connect, sp(66, 11, 0)];
+        cmds.extend((1..50).map(|v| sp(66, 11, v)));
+        let (_tx, rx) = start_prefilled(&link, cmds);
+        wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
+        let all: Vec<_> = (0..50).map(|v| axe3::build_set_param(66, 11, v)).collect();
+        assert_eq!(sent_among(&link, &all), [axe3::build_set_param(66, 11, 49)]);
+    }
+
+    #[test]
+    fn worker_does_not_coalesce_across_a_channel_change() {
+        let link = TestLink::new();
+        let (_tx, rx) = start_prefilled(
             &link,
-            Timing {
-                idle: Duration::from_millis(300),
-                ..timing()
-            },
+            vec![
+                Command::Connect,
+                sp(66, 11, 1),
+                Command::SetChannel { eid: 66, ch: 1 },
+                sp(66, 11, 2),
+            ],
         );
+        wait(&rx, |e| {
+            matches!(e, Event::ParamAck { value: 2, .. }).then_some(())
+        });
+        let want = vec![
+            axe3::build_set_param(66, 11, 1),
+            axe3::build_set_channel(66, 1),
+            axe3::build_set_param(66, 11, 2),
+        ];
+        assert_eq!(sent_among(&link, &want), want);
+    }
+
+    #[test]
+    fn worker_reports_not_connected_once_per_batch() {
+        let link = TestLink::new();
+        let (tx, rx) = start_prefilled(
+            &link,
+            vec![
+                Command::SetTempo(100),
+                Command::SetScene(1),
+                Command::TapTempo,
+            ],
+        );
+        wait(&rx, |e| matches!(e, Event::Error(_)).then_some(()));
+        drop(tx);
+        assert!(rx.iter().all(|e| !matches!(e, Event::Error(_))));
+    }
+
+    #[test]
+    fn worker_refreshes_after_broadcast_seen_inside_a_request() {
+        let link = TestLink::new();
+        link.broadcast_on_tempo.store(true, Ordering::SeqCst);
+        let (tx, rx) = start(&link, timing());
         tx.send(Command::Connect).unwrap();
         wait(&rx, is_grid);
-        tx.send(Command::SetParam {
-            eid: 66,
-            pid: 11,
-            value: 0,
-        })
-        .unwrap();
-        tx.send(Command::SetBypass {
-            eid: 46,
-            bypassed: true,
-        })
-        .unwrap();
-        for v in 1..50 {
-            tx.send(Command::SetParam {
-                eid: 66,
-                pid: 11,
-                value: v,
-            })
-            .unwrap();
+        // the post-connect tempo poll received the broadcast mid-request, not while idle
+        wait(&rx, is_grid);
+    }
+
+    #[test]
+    fn worker_debounces_spread_out_broadcasts() {
+        let link = TestLink::new();
+        let t = Timing {
+            debounce: Duration::from_millis(150),
+            ..timing()
+        };
+        let (tx, rx) = start(&link, t);
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        for _ in 0..3 {
+            link.inject.lock().unwrap().push_back(broadcast());
+            std::thread::sleep(Duration::from_millis(30));
         }
-        wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
-        let want = [
-            axe3::build_set_param(66, 11, 49),
-            axe3::build_set_bypass(46, true),
-        ];
-        let got: Vec<_> = link
-            .fake
-            .sent()
-            .into_iter()
-            .filter(|f| f[5] == want[0][5] || f[5] == want[1][5])
-            .collect();
-        assert_eq!(got, want);
+        std::thread::sleep(Duration::from_millis(300));
+        drop(tx);
+        let grids = rx
+            .iter()
+            .filter(|e| matches!(e, Event::Grid { .. }))
+            .count();
+        assert_eq!(grids, 1);
+    }
+
+    #[test]
+    fn worker_reports_poll_failures_after_three() {
+        let (_tx, cmd_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let mut w = Worker::new(
+            cmd_rx,
+            ev_tx,
+            Box::new(|| Err(LinkError::Closed)),
+            Arc::new(|| {}),
+            timing(),
+        );
+        let fail = || Err::<u16, _>(DriverError::Timeout("x"));
+        for _ in 0..2 {
+            w.note_poll(1, "tempo", fail());
+        }
+        assert!(ev_rx.try_recv().is_err());
+        w.note_poll(1, "tempo", Ok(1)); // success resets
+        for _ in 0..3 {
+            w.note_poll(1, "tempo", fail());
+        }
+        assert!(matches!(ev_rx.try_recv(), Ok(Event::Error(_))));
+        assert!(ev_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn worker_repaints_for_capture_frames() {
+        use std::sync::atomic::AtomicUsize;
+        let link = TestLink::new();
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let (tx, cmd_rx) = mpsc::channel();
+        let l = link.clone();
+        let make: MakeLink = Box::new(move || Ok(Box::new(l.clone())));
+        let rx = super::start(
+            cmd_rx,
+            make,
+            Arc::new(move || {
+                n2.fetch_add(1, Ordering::SeqCst);
+            }),
+            timing(),
+        );
+        tx.send(Command::Capture(true)).unwrap();
+        tx.send(Command::Connect).unwrap();
+        let mut events = 0;
+        wait(&rx, |e| {
+            events += 1;
+            is_grid(e)
+        });
+        drop(tx);
+        events += rx.iter().count();
+        // every event, frames included, got one repaint (the thread has exited by now)
+        assert!(events > 3);
+        assert_eq!(n.load(Ordering::SeqCst), events);
     }
 
     #[test]
@@ -688,15 +890,17 @@ mod tests {
     }
 
     #[test]
-    fn coalesce_keeps_order_of_first_arrival() {
+    fn coalesce_folds_runs_and_stops_at_barriers() {
         let sp = |pid, value| Command::SetParam { eid: 1, pid, value };
         let out = coalesce(vec![
             sp(1, 0),
-            Command::TapTempo,
             sp(2, 0),
             sp(1, 5),
             sp(2, 6),
+            Command::TapTempo,
+            sp(1, 7),
+            sp(1, 8),
         ]);
-        assert_eq!(out, vec![sp(1, 5), Command::TapTempo, sp(2, 6)]);
+        assert_eq!(out, vec![sp(1, 5), sp(2, 6), Command::TapTempo, sp(1, 8)]);
     }
 }

@@ -128,6 +128,8 @@ pub struct Axe3Driver {
     cat: &'static Catalog,
     calibration: Calibration,
     tap: Option<Tap>,
+    /// Set when any received frame (stale, collected, or idle) was a state broadcast.
+    saw_broadcast: bool,
 }
 
 impl Axe3Driver {
@@ -137,7 +139,14 @@ impl Axe3Driver {
             cat,
             calibration,
             tap: None,
+            saw_broadcast: false,
         }
+    }
+
+    /// True once if a state broadcast was received since the last call, even one a request
+    /// dropped or collected.
+    pub fn take_broadcast(&mut self) -> bool {
+        std::mem::take(&mut self.saw_broadcast)
     }
 
     /// Install (or remove) the capture hook; it sees every frame sent and received.
@@ -149,6 +158,7 @@ impl Axe3Driver {
     /// The tap sees it as Rx.
     pub fn recv_idle(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         let f = self.link.recv(timeout)?;
+        self.saw_broadcast |= f.as_deref().is_some_and(axe3::is_state_broadcast);
         if let (Some(t), Some(f)) = (self.tap.as_mut(), f.as_ref()) {
             t(Dir::Rx, f);
         }
@@ -168,12 +178,17 @@ impl Axe3Driver {
             quiet,
             done,
         };
-        let mut noop = |_: Dir, _: &[u8]| {};
-        let tap: &mut dyn FnMut(Dir, &[u8]) = match self.tap.as_mut() {
-            Some(t) => t.as_mut(),
-            None => &mut noop,
+        let mut seen = false;
+        let mut user = self.tap.as_mut();
+        let mut tap = |d: Dir, f: &[u8]| {
+            seen |= d == Dir::Rx && axe3::is_state_broadcast(f);
+            if let Some(t) = user.as_mut() {
+                t(d, f)
+            }
         };
-        Ok(request(self.link.as_mut(), r, tap)?)
+        let out = request(self.link.as_mut(), r, &mut tap);
+        self.saw_broadcast |= seen;
+        Ok(out?)
     }
 
     /// A single-frame query: the first reply `parse` accepts.
@@ -531,6 +546,20 @@ mod tests {
             d.recv_idle(Duration::ZERO),
             Err(DriverError::Link(LinkError::Closed))
         ));
+    }
+
+    #[test]
+    fn broadcast_inside_a_request_is_remembered() {
+        let b = sysex::build(0x10, 0x74, &[1, 2, 3]);
+        let fake = FakeLink::scripted(vec![(
+            axe3::build_get_tempo(),
+            vec![b, sysex::build(0x10, 0x14, &[120, 0])],
+        )]);
+        let mut d = driver(&fake);
+        assert!(!d.take_broadcast());
+        assert_eq!(d.get_tempo().unwrap(), 120);
+        assert!(d.take_broadcast());
+        assert!(!d.take_broadcast());
     }
 
     #[test]
