@@ -19,6 +19,11 @@ fn matching(names: &[String], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// A load that found nothing reads as no load.
+fn has_names(names: Option<&Vec<String>>) -> bool {
+    names.is_some_and(|n| !n.is_empty())
+}
+
 fn is_empty_slot(name: &str) -> bool {
     matches!(name.trim(), "" | "<EMPTY>")
 }
@@ -54,7 +59,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
             if let Some(n) = st.names_loading {
                 ui.dev_label("presets.loading", format!("Loading names… {n}"));
             }
-            let Some(names) = &st.preset_names else {
+            let Some(names) = st.preset_names.as_ref().filter(|n| has_names(Some(n))) else {
                 if st.names_loading.is_none() {
                     ui.dev_label("presets.empty", "No preset names loaded");
                 }
@@ -63,8 +68,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
             let rows = matching(names, &p.search);
             let current = st.preset.as_ref().map(|(n, _)| usize::from(*n));
             let writable = st.can_write();
-            let height = ui.text_style_height(&egui::TextStyle::Monospace)
-                + 2.0 * ui.spacing().button_padding.y;
+            // What a selectable row takes (a button: padded text, at least interact_size.y);
+            // show_rows adds the item spacing itself.
+            let height = ui.spacing().interact_size.y.max(
+                ui.text_style_height(&egui::TextStyle::Monospace)
+                    + 2.0 * ui.spacing().button_padding.y,
+            );
             let mut clicked = None;
             // 512 names: lay out only the visible rows.
             egui::ScrollArea::vertical().auto_shrink(false).show_rows(
@@ -114,6 +123,13 @@ mod tests {
         assert_eq!(matching(&names, "bzerk"), [0, 3]);
         assert_eq!(matching(&names, "L B"), [1]);
         assert!(matching(&names, "nope").is_empty());
+    }
+
+    #[test]
+    fn an_empty_load_is_no_load() {
+        assert!(!has_names(None));
+        assert!(!has_names(Some(&vec![])));
+        assert!(has_names(Some(&vec!["A".into()])));
     }
 
     #[test]
