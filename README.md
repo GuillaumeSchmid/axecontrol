@@ -22,8 +22,9 @@ Firmware: the parameter catalog baseline is 32.6; the owner's unit runs 33.01.
 Params whose IDs may have shifted are read-only until you confirm them in the
 SysEx capture panel; confirmations are stored in
 `$XDG_CONFIG_HOME/axecontrol/axe3-calibration.json` (default
-`~/.config/axecontrol/axe3-calibration.json`). An unparsable file is kept as
-`axe3-calibration.json.bad`.
+`~/.config/axecontrol/axe3-calibration.json`). An unparsable file is moved to
+`axe3-calibration.json.bad`, replacing any earlier one (only the most recent
+unreadable file is kept).
 
 ## Build and run
 
