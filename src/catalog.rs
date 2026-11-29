@@ -149,7 +149,7 @@ pub fn axe3() -> &'static Catalog {
 }
 
 /// The untouched 32.6 tables upstream's decode goldens were made with.
-#[cfg(test)]
+#[allow(dead_code)] // used in Task 2
 pub fn axe3_base() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(load_base)

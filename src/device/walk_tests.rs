@@ -214,15 +214,56 @@ fn reply(view: u8, block: u16, param: u16, raw: &[u8]) -> Vec<u8> {
     sysex::build(MODEL, 0x01, &inner)
 }
 
-/// A unit that answers every definition with a distinct, valid float record, forever — except
-/// every 7th param, which gets an echo-matching but truncated reply.
-struct EndlessUnit {
-    queue: VecDeque<Vec<u8>>,
-    max_param: BTreeMap<u16, u16>,
+/// What a synthetic unit answers to a definition query.
+enum Ans {
+    /// A float record with this symbol id and `(min, max)`.
+    Float(u32, f32, f32),
+    /// The empty-slot definition (typecode 0, all-zero body) under this id.
+    Empty(u32),
+    /// A no-payload reply.
+    End,
+    /// An echo-matching but truncated reply.
+    Truncated,
 }
 
-impl Link for EndlessUnit {
+fn def_raw(id: u32, min: f32, max: f32, body: bool) -> Vec<u8> {
+    let mut raw = Vec::new();
+    raw.extend(id.to_le_bytes());
+    raw.extend(if body { 0x20u32 } else { 0 }.to_le_bytes());
+    let f = if body {
+        [min, max, 1.0, 1.0, 0.5]
+    } else {
+        [0.0; 5]
+    };
+    for x in f {
+        raw.extend(x.to_le_bytes());
+    }
+    raw.extend([0; 8]);
+    raw
+}
+
+/// A unit whose definitions come from `defs`; values read "1.0 dB". Records every query.
+struct SynthUnit {
+    defs: fn(u16, u16) -> Ans,
+    queue: VecDeque<Vec<u8>>,
+    max_param: BTreeMap<u16, u16>,
+    sent: usize,
+}
+
+impl SynthUnit {
+    fn new(defs: fn(u16, u16) -> Ans) -> Self {
+        SynthUnit {
+            defs,
+            queue: VecDeque::new(),
+            max_param: BTreeMap::new(),
+            sent: 0,
+        }
+    }
+}
+
+impl Link for SynthUnit {
     fn send(&mut self, f: &[u8]) -> Result<(), LinkError> {
+        self.sent += 1;
         if f[5] == 0x08 {
             self.queue.push_back(firmware_reply());
             return Ok(());
@@ -234,21 +275,14 @@ impl Link for EndlessUnit {
         );
         let m = self.max_param.entry(block).or_default();
         *m = (*m).max(param);
-        let r = match view {
-            0x1c if param % 7 == 3 => {
+        let r = match (view, (self.defs)(block, param)) {
+            (0x1c, Ans::Float(id, lo, hi)) => reply(0x1c, block, param, &def_raw(id, lo, hi, true)),
+            (0x1c, Ans::Empty(id)) => reply(0x1c, block, param, &def_raw(id, 0.0, 0.0, false)),
+            (0x1c, Ans::End) => reply(0x1c, block, param, &[]),
+            (0x1c, Ans::Truncated) => {
                 let mut r = reply(0x1c, block, param, &[]);
                 r.drain(14..r.len() - 2);
                 r
-            }
-            0x1c => {
-                let mut raw = Vec::new();
-                raw.extend(((u32::from(block) << 16) | (u32::from(param) + 1)).to_le_bytes());
-                raw.extend(0x20u32.to_le_bytes());
-                for x in [0.0f32, 10.0, 1.0, 1.0, 0.5] {
-                    raw.extend(x.to_le_bytes());
-                }
-                raw.extend([0; 8]);
-                reply(0x1c, block, param, &raw)
             }
             _ => reply(view, block, param, b"1.0 dB\0"),
         };
@@ -258,6 +292,15 @@ impl Link for EndlessUnit {
 
     fn recv(&mut self, _timeout: Duration) -> Result<Option<Vec<u8>>, LinkError> {
         Ok(self.queue.pop_front())
+    }
+}
+
+/// A distinct valid float record forever, except every 7th param (truncated reply).
+fn endless(block: u16, param: u16) -> Ans {
+    if param % 7 == 3 {
+        Ans::Truncated
+    } else {
+        Ans::Float((u32::from(block) << 16) | (u32::from(param) + 1), 0.0, 10.0)
     }
 }
 
@@ -279,10 +322,7 @@ fn plan_never_exceeds_ceilings() {
         assert!(p.bound[b] <= 255);
     }
 
-    let mut unit = EndlessUnit {
-        queue: VecDeque::new(),
-        max_param: BTreeMap::new(),
-    };
+    let mut unit = SynthUnit::new(endless);
     let recs = walk(
         &mut unit,
         &p,
@@ -390,4 +430,121 @@ fn decode_never_panics() {
             let _ = is_no_payload(&f);
         }
     }
+}
+
+#[test]
+fn implausible_past_127_aborts() {
+    fn junk_at_130(_: u16, p: u16) -> Ans {
+        match p {
+            130 => Ans::Float(9999, 5.0, 1.0), // min > max
+            _ => Ans::Float(u32::from(p) + 1, 0.0, 10.0),
+        }
+    }
+    let mut unit = SynthUnit::new(junk_at_130);
+    let err = walk(
+        &mut unit,
+        &plan(2, 209, Some(178)),
+        &mut |_| {},
+        &AtomicBool::new(false),
+        timing(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            WalkError::Implausible {
+                block: 2,
+                param: 130
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(unit.max_param[&2], 130, "no query above the junk reply");
+}
+
+#[test]
+fn implausible_below_128_is_an_absent_slot() {
+    fn junk_at_5(_: u16, p: u16) -> Ans {
+        match p {
+            5 => Ans::Float(9999, 5.0, 1.0),
+            0..=9 => Ans::Float(u32::from(p) + 1, 0.0, 10.0),
+            _ => Ans::End,
+        }
+    }
+    let mut unit = SynthUnit::new(junk_at_5);
+    let recs = walk(
+        &mut unit,
+        &plan(37, 127, None),
+        &mut |_| {},
+        &AtomicBool::new(false),
+        timing(),
+    )
+    .unwrap();
+    let ids: Vec<u16> = recs.iter().map(|r| r.id).collect();
+    assert_eq!(ids, [0, 1, 2, 3, 4, 6, 7, 8, 9]);
+}
+
+#[test]
+fn known_size_bridges_a_long_gap() {
+    // Real 0..=9, 50 empty slots, real 60..=99, past the table only no-payload replies.
+    fn sparse(_: u16, p: u16) -> Ans {
+        match p {
+            0..=9 | 60..=99 => Ans::Float(u32::from(p) + 1, 0.0, 10.0),
+            10..=59 => Ans::Empty(0),
+            _ => Ans::End,
+        }
+    }
+    let mut unit = SynthUnit::new(sparse);
+    let recs = walk(
+        &mut unit,
+        &plan(2, 160, Some(100)),
+        &mut |_| {},
+        &AtomicBool::new(false),
+        timing(),
+    )
+    .unwrap();
+    let ids: Vec<u16> = recs.iter().map(|r| r.id).collect();
+    let want: Vec<u16> = (0..=9).chain(60..=99).collect();
+    assert_eq!(
+        ids, want,
+        "the gap is not placeholders, the late rows are found"
+    );
+    assert_eq!(
+        unit.max_param[&2], 131,
+        "a fresh stop run of 32 past the known size"
+    );
+
+    // Without the known size the stop run ends the block inside the gap.
+    let mut unit = SynthUnit::new(sparse);
+    let recs = walk(
+        &mut unit,
+        &plan(2, 160, None),
+        &mut |_| {},
+        &AtomicBool::new(false),
+        timing(),
+    )
+    .unwrap();
+    assert_eq!(recs.len(), 10);
+    assert_eq!(unit.max_param[&2], 41);
+}
+
+#[test]
+fn ask_refuses_out_of_plan_queries() {
+    let mut unit = SynthUnit::new(endless);
+    let cancel = AtomicBool::new(false);
+    let mut w = Walker {
+        link: &mut unit,
+        cancel: &cancel,
+        timing: timing(),
+        bound: 10,
+    };
+    assert!(w.ask(&query(VIEW_DEFINITION, 37, 10, 0), 37, 10).is_ok());
+    for (b, p) in [(37, 11), (0, 0), (170, 0), (190, 0), (199, 1)] {
+        let err = w.ask(&query(VIEW_DEFINITION, b, p, 0), b, p).unwrap_err();
+        assert!(
+            matches!(err, WalkError::OutOfBounds { block, param } if (block, param) == (b, p)),
+            "{err:?}"
+        );
+    }
+    assert_eq!(unit.sent, 1, "refused queries never reach the link");
 }

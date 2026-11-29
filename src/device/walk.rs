@@ -33,8 +33,12 @@ const BLOCK_PROBE_DEPTH: u16 = 4;
 const ENUM_COUNT_CAP: f64 = 1024.0;
 /// deviceCache.ts `WALK_BOUND_MARGIN`.
 const BOUND_MARGIN: u16 = 32;
-/// System selector, Scene MIDI, foot controller: never queried, whatever the plan says.
-const NEVER_WALKED: [u16; 4] = [0, 190, 199, 200];
+/// System selector, Scene MIDI, foot controller, action and roster blocks: never queried,
+/// whatever the plan says.
+const NEVER_WALKED: [u16; 7] = [0, 170, 174, 190, 195, 199, 200];
+/// ForgeFX production `abortOnImplausibleFrom` (deviceCache.ts, `WALK_MAX_PARAM_ID + 1`): junk
+/// past the validated envelope aborts the walk instead of being skipped.
+const ABORT_IMPLAUSIBLE_FROM: u16 = 128;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WalkRecord {
@@ -99,6 +103,10 @@ pub enum WalkError {
     NotAlive { after_block: u16 },
     #[error("walk cancelled")]
     Cancelled,
+    #[error("implausible definition reply at block {block} param {param}; walk aborted")]
+    Implausible { block: u16, param: u16 },
+    #[error("refused a query outside the walk plan: block {block} param {param}")]
+    OutOfBounds { block: u16, param: u16 },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -298,7 +306,9 @@ enum Verdict {
     Real,
     Empty,
     EndMarker,
-    Pseudo, // garbage, duplicate id, implausible
+    Duplicate,
+    /// Junk floats / typecode or `min > max` (upstream's `implausible` count).
+    Implausible,
 }
 
 /// Non-zero symbol ids seen in a block: the bodies of real definitions carrying each, `None` once
@@ -333,7 +343,7 @@ fn judge(d: &Def, seen: &SeenIds, continues_known_table: bool) -> Verdict {
         };
     }
     if is_garbage(d) {
-        return Verdict::Pseudo;
+        return Verdict::Implausible;
     }
     if d.id != 0
         && let Some(bodies) = seen.get(&d.id)
@@ -342,10 +352,10 @@ fn judge(d: &Def, seen: &SeenIds, continues_known_table: bool) -> Verdict {
                 .as_ref()
                 .is_none_or(|bs| bs.iter().any(|b| same_body(b, d))))
     {
-        return Verdict::Pseudo;
+        return Verdict::Duplicate;
     }
     if d.min > d.max {
-        return Verdict::Pseudo;
+        return Verdict::Implausible;
     }
     Verdict::Real
 }
@@ -421,6 +431,8 @@ struct Walker<'a> {
     link: &'a mut dyn Link,
     cancel: &'a AtomicBool,
     timing: WalkTiming,
+    /// The current block's ceiling: `ask` refuses anything above it.
+    bound: u16,
 }
 
 fn pause(d: Duration) {
@@ -434,6 +446,10 @@ impl Walker<'_> {
     fn ask(&mut self, q: &[u8], block: u16, param: u16) -> Result<Vec<u8>, WalkError> {
         if self.cancel.load(Ordering::SeqCst) {
             return Err(WalkError::Cancelled);
+        }
+        // Defense in depth: the loops never get here out of bounds.
+        if param > self.bound || NEVER_WALKED.contains(&block) {
+            return Err(WalkError::OutOfBounds { block, param });
         }
         pause(self.timing.pace);
         let echo = |f: &[u8]| f.len() > 10 && f[5] == q[5] && f[6] == q[6] && f[10] == q[10];
@@ -466,10 +482,10 @@ impl Walker<'_> {
     fn block(
         &mut self,
         block: u16,
-        bound: u16,
         known: u16,
         out: &mut Vec<WalkRecord>,
     ) -> Result<(), WalkError> {
+        let bound = self.bound;
         let mut absent_run = 0u16;
         let mut found = 0usize;
         // Empty slots since the last real definition; still placeholder-shaped; all symbol id 0.
@@ -501,6 +517,9 @@ impl Walker<'_> {
                             pending_id0 = false;
                             // A later definition reusing an end marker's id is a copy.
                             seen.insert(d.map_or(0, |d| d.id), None);
+                        }
+                        Some(Verdict::Implausible) if param >= ABORT_IMPLAUSIBLE_FROM => {
+                            return Err(WalkError::Implausible { block, param });
                         }
                         _ => {
                             if pending_intact
@@ -618,6 +637,7 @@ pub fn walk(
         link,
         cancel,
         timing,
+        bound: 0,
     };
     let mut out = Vec::new();
     let count = plan.blocks.len();
@@ -625,24 +645,27 @@ pub fn walk(
         if NEVER_WALKED.contains(&block) {
             continue;
         }
-        let bound = plan
+        w.bound = plan
             .bound
             .get(&block)
             .copied()
             .unwrap_or(READ_ONLY_MAX_PARAM_ID)
             .min(EXTENDED_MAX_PARAM_ID);
         let known = plan.known.get(&block).copied().unwrap_or(0);
-        w.block(block, bound, known, &mut out)?;
+        w.block(block, known, &mut out)?;
+        pause(timing.block_pause);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(WalkError::Cancelled);
+        }
+        if !w.alive()? {
+            return Err(WalkError::NotAlive { after_block: block });
+        }
         progress(&WalkProgress {
             block,
             index: i + 1,
             count,
             records: out.len(),
         });
-        pause(timing.block_pause);
-        if !w.alive()? {
-            return Err(WalkError::NotAlive { after_block: block });
-        }
     }
     Ok(out)
 }
