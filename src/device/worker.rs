@@ -94,6 +94,8 @@ pub(crate) struct Timing {
     pub slow: Duration,
     /// Refresh this long after the last broadcast seen.
     pub debounce: Duration,
+    /// A steady broadcast stream cannot delay the refresh past this, measured from the first.
+    pub max_wait: Duration,
 }
 
 impl Default for Timing {
@@ -103,6 +105,7 @@ impl Default for Timing {
             tuner: Duration::from_millis(50),
             slow: Duration::from_secs(1),
             debounce: Duration::from_millis(100),
+            max_wait: Duration::from_millis(500),
         }
     }
 }
@@ -144,6 +147,8 @@ struct Worker {
     tuner: bool,
     /// When to re-read the preset (debounced broadcasts, explicit requests).
     refresh_at: Option<Instant>,
+    /// When the pending refresh was first requested (caps the debounce).
+    refresh_first: Option<Instant>,
     /// One "not connected" error per drained batch.
     not_connected_reported: bool,
     /// Consecutive failed polls: tuner, tempo, scene.
@@ -202,6 +207,7 @@ impl Worker {
             capture: false,
             tuner: false,
             refresh_at: None,
+            refresh_first: None,
             not_connected_reported: false,
             poll_fails: [0; 3],
             alive: true,
@@ -242,6 +248,7 @@ impl Worker {
             }
             if self.drv.is_some() && self.refresh_at.is_some_and(|t| Instant::now() >= t) {
                 self.refresh_at = None;
+                self.refresh_first = None;
                 self.reread(); // a broadcast during the dump re-arms refresh_at
             }
             if self.drv.is_some() {
@@ -281,8 +288,22 @@ impl Worker {
     /// Arm the debounced refresh if the driver saw a state broadcast (in any request or idle read).
     fn note_broadcast(&mut self) {
         if self.drv.as_mut().is_some_and(|d| d.take_broadcast()) {
-            self.refresh_at = Some(Instant::now() + self.timing.debounce);
+            let now = Instant::now();
+            let first = *self.refresh_first.get_or_insert(now);
+            let d = (now + self.timing.debounce).min(first + self.timing.max_wait);
+            // An explicit request (deadline == first) is never pushed out.
+            self.refresh_at = Some(match self.refresh_at {
+                Some(t) if t <= first => t,
+                _ => d,
+            });
         }
+    }
+
+    /// Re-read now; a later broadcast cannot delay it.
+    fn request_refresh(&mut self) {
+        let now = Instant::now();
+        self.refresh_at = Some(now);
+        self.refresh_first = Some(now);
     }
 
     fn apply_tap(&mut self) {
@@ -323,6 +344,7 @@ impl Worker {
         };
         self.tuner = false;
         self.refresh_at = None;
+        self.refresh_first = None;
         self.poll_fails = [0; 3];
         self.last_tempo = None;
         self.last_scene = None;
@@ -373,7 +395,7 @@ impl Worker {
             _ => {}
         }
         match c {
-            Command::Refresh => self.refresh_at = Some(Instant::now()),
+            Command::Refresh => self.request_refresh(),
             Command::SetParam { eid, pid, value } => {
                 if self.with(|d| d.set_param(eid, pid, value)).is_some() {
                     self.emit(Event::ParamAck { eid, pid, value });
@@ -396,12 +418,12 @@ impl Worker {
             }
             Command::SelectPreset(n) => {
                 if self.with(|d| d.select_preset(n)).is_some() {
-                    self.refresh_at = Some(Instant::now());
+                    self.request_refresh();
                 }
             }
             Command::SetPresetName(n) => {
                 if self.with(|d| d.set_preset_name(&n)).is_some() {
-                    self.refresh_at = Some(Instant::now());
+                    self.request_refresh();
                 }
             }
             Command::SetTempo(b) => {
@@ -544,6 +566,7 @@ mod tests {
             tuner: Duration::from_millis(20),
             slow: Duration::from_secs(3600),
             debounce: Duration::from_millis(40),
+            max_wait: Duration::from_secs(3600),
         }
     }
 
@@ -702,6 +725,32 @@ mod tests {
             .filter(|e| matches!(e, Event::Grid { .. }))
             .count();
         assert_eq!(grids, 1);
+    }
+
+    #[test]
+    fn debounce_caps_wait_under_steady_broadcasts() {
+        let link = TestLink::new();
+        let t = Timing {
+            debounce: Duration::from_millis(150),
+            max_wait: Duration::from_millis(300),
+            ..timing()
+        };
+        let (tx, rx) = start(&link, t);
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        // a broadcast every 30 ms never leaves a 150 ms gap; only the cap can fire the refresh
+        let end = Instant::now() + Duration::from_millis(900);
+        let mut grids = 0;
+        while Instant::now() < end {
+            link.inject.lock().unwrap().push_back(broadcast());
+            std::thread::sleep(Duration::from_millis(30));
+            grids += rx
+                .try_iter()
+                .filter(|e| matches!(e, Event::Grid { .. }))
+                .count();
+        }
+        assert!(grids >= 1, "refresh starved by the broadcast stream");
+        drop(tx);
     }
 
     #[test]
