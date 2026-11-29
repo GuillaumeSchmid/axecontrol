@@ -429,17 +429,17 @@
      "typecode": 16
     },
     "37": {
-     "displayMax": 1,
+     "displayMax": 100,
      "displayMin": 0,
      "kind": "float",
-     "scale": 1,
+     "scale": 100,
      "typecode": 1329
     },
     "38": {
-     "displayMax": 1,
+     "displayMax": 100,
      "displayMin": 0,
      "kind": "float",
-     "scale": 1,
+     "scale": 100,
      "typecode": 1329
     },
     "39": {
@@ -450,10 +450,10 @@
      "typecode": 16
     },
     "40": {
-     "displayMax": 1,
+     "displayMax": 100,
      "displayMin": 0,
      "kind": "float",
-     "scale": 1,
+     "scale": 100,
      "typecode": 1329
     },
     "41": {
@@ -715,10 +715,10 @@
      "typecode": 16
     },
     "65": {
-     "displayMax": 1,
+     "displayMax": 100,
      "displayMin": 0,
      "kind": "float",
-     "scale": 1,
+     "scale": 100,
      "typecode": 1329
     },
     "74": {
@@ -927,10 +927,10 @@
      "typecode": 16
     },
     "115": {
-     "displayMax": 12,
-     "displayMin": -12,
+     "displayMax": 1200,
+     "displayMin": -1200,
      "kind": "float",
-     "scale": 1,
+     "scale": 100,
      "typecode": 49
     }
    },

@@ -5,7 +5,7 @@ usage: overlay.py <defs-<fw>.json> <out overlay.json> <baseline label, e.g. 33.2
 
 Per family (first walked instance, params 0..127 only), relative to the embedded 32.6 tables:
   enums    pid -> device label list        (enum params whose labels changed, and new ones)
-  ranges   pid -> range row                (new params; changed float ranges except fixed
+  ranges   pid -> range row                (new params, scaled by new_scale; changed float ranges except fixed
                                             0..10 knobs, typecode 82; changed enum counts)
   params   pid -> {name, unit}             (params the catalog does not know)
   retired  [pid]                           (the device answers a typecode-0 placeholder)
@@ -29,6 +29,21 @@ def close(a, b):
     return math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-6)
 
 
+def scales(rows, tc):
+    return [r["scale"] for r in rows if r.get("typecode") == tc and r.get("scale")]
+
+
+def new_scale(fam, tc):
+    """Scale for a new float id (same rule as catalog.rs `new_scale`): the most common scale of
+    the family's base rows with this typecode (ties: the smaller), else the one scale every
+    family's rows with it share, else 1."""
+    own = scales(base["ranges"][fam].values(), tc)
+    if own:
+        return min(set(own), key=lambda s: (-own.count(s), s))
+    every = set(scales((r for rows in base["ranges"].values() for r in rows.values()), tc))
+    return every.pop() if len(every) == 1 else 1
+
+
 overlay = {"firmware_baseline": baseline, "source": Path(defs_path).name, "families": {}}
 done = set()
 for block in sorted(defs, key=int):
@@ -49,8 +64,9 @@ for block in sorted(defs, key=int):
             if row is not None:
                 o["retired"].append(pid)
             continue
-        if "labels" in p:
-            labels = p["labels"]
+        labels = p.get("labels")
+        # no labels and nothing known about the id: a float, not an enum of 0 values
+        if labels is not None and (labels or row is not None):
             if enums.get(str(pid)) != labels:
                 o["enums"][str(pid)] = labels
             if row is None or row.get("enumCount") not in (None, len(labels)):
@@ -59,9 +75,11 @@ for block in sorted(defs, key=int):
                     "kind": "enum", "enumCount": len(labels),
                 }
         elif row is None:
+            # defs min/max are raw for an id without a base row
+            scale = new_scale(fam, p["typecode"])
             o["ranges"][str(pid)] = {
-                "displayMin": p["min"], "displayMax": p["max"], "typecode": p["typecode"],
-                "kind": "float", "scale": 1,
+                "displayMin": p.get("min", 0) * scale, "displayMax": p.get("max", 0) * scale,
+                "typecode": p["typecode"], "kind": "float", "scale": scale,
             }
         elif p["typecode"] != KNOB_TC and "displayMin" in row:
             if not (close(p["min"], row["displayMin"]) and close(p["max"], row["displayMax"])):

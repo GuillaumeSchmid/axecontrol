@@ -1,0 +1,136 @@
+[
+ {
+  "block": 58,
+  "id": 129,
+  "tc": 1329,
+  "min": 0.0,
+  "max": 2.0,
+  "def": 100.0,
+  "step": 0.001,
+  "labels": null,
+  "unit": "%"
+ },
+ {
+  "block": 58,
+  "id": 130,
+  "tc": 0,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 1.0,
+  "step": 0.0,
+  "labels": null,
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 131,
+  "tc": 50,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 10.0,
+  "step": 0.001,
+  "labels": null,
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 132,
+  "tc": 1329,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 100.0,
+  "step": 0.001,
+  "labels": null,
+  "unit": "%"
+ },
+ {
+  "block": 58,
+  "id": 133,
+  "tc": 50,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 10.0,
+  "step": 0.001,
+  "labels": null,
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 134,
+  "tc": 16,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 1.0,
+  "step": 0.0,
+  "labels": [
+   "OFF",
+   "ON"
+  ],
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 135,
+  "tc": 16,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 1.0,
+  "step": 0.0,
+  "labels": [
+   "OFF",
+   "ON"
+  ],
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 136,
+  "tc": 16,
+  "min": 0.0,
+  "max": 2.0,
+  "def": 1.0,
+  "step": 0.0,
+  "labels": [
+   "SOFT",
+   "MEDIUM",
+   "HARD"
+  ],
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 137,
+  "tc": 50,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 10.0,
+  "step": 0.001,
+  "labels": null,
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 138,
+  "tc": 16,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 1.0,
+  "step": 0.0,
+  "labels": [
+   "OFF",
+   "ON"
+  ],
+  "unit": null
+ },
+ {
+  "block": 58,
+  "id": 139,
+  "tc": 50,
+  "min": 0.0,
+  "max": 1.0,
+  "def": 10.0,
+  "step": 0.001,
+  "labels": null,
+  "unit": null
+ }
+]

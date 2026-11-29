@@ -267,11 +267,13 @@ pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkReco
                 .unwrap_or(1.0);
             let (min, max) = (f64::from(r.min) * scale, f64::from(r.max) * scale);
             let base_labels = enums.and_then(|e| e.get(&r.id.to_string()));
+            // No labels and nothing known about the id: not an enum of 0 values, a float.
+            let labels = r.labels.as_ref().filter(|l| !l.is_empty() || row.is_some());
             if r.labels.as_ref().is_some_and(Vec::is_empty)
                 && base_labels.is_some_and(|l| !l.is_empty())
             {
                 // The unit lists no labels (e.g. GLOBAL 80-91, CC pick lists): keep the base's.
-            } else if let Some(labels) = &r.labels {
+            } else if let Some(labels) = labels {
                 if base_labels != Some(labels) {
                     f.enums.insert(r.id.to_string(), labels.clone());
                 }
@@ -301,14 +303,15 @@ pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkReco
                     );
                 }
             } else {
+                let scale = new_scale(t, &fam, r.tc);
                 f.ranges.insert(
                     r.id,
                     RangeRow {
-                        display_min: min,
-                        display_max: max,
+                        display_min: f64::from(r.min) * scale,
+                        display_max: f64::from(r.max) * scale,
                         typecode: Some(r.tc),
                         kind: Some("float".into()),
-                        scale: Some(1.0),
+                        scale: Some(scale),
                         ..Default::default()
                     },
                 );
@@ -334,6 +337,33 @@ pub fn catalog_from_walk(base: &Catalog, firmware: (u8, u8), records: &[WalkReco
     let mut c = base.clone();
     apply_overlay(&mut c, o);
     c
+}
+
+/// Scale for a float id with no base row (same rule as overlay.py `new_scale`): the most common
+/// scale of the family's base rows with typecode `tc` (ties: the smaller), else the one scale
+/// every family's rows with `tc` share, else 1.
+fn new_scale(t: &BlockParamTables, fam: &str, tc: u32) -> f64 {
+    let scales = |rows: &BTreeMap<u16, RangeRow>| {
+        rows.values()
+            .filter(|r| r.typecode == Some(tc))
+            .filter_map(|r| r.scale)
+            .filter(|s| *s != 0.0)
+            .collect::<Vec<_>>()
+    };
+    let own = t.ranges.get(fam).map(scales).unwrap_or_default();
+    let count = |s: f64| own.iter().filter(|x| **x == s).count();
+    if let Some(s) = own
+        .iter()
+        .copied()
+        .max_by(|a, b| count(*a).cmp(&count(*b)).then(b.total_cmp(a)))
+    {
+        return s;
+    }
+    let every: Vec<f64> = t.ranges.values().flat_map(scales).collect();
+    match every.first() {
+        Some(&s) if every.iter().all(|x| *x == s) => s,
+        _ => 1.0,
+    }
 }
 
 fn load_base() -> Catalog {
@@ -604,6 +634,50 @@ mod tests {
             .unwrap();
         assert_eq!((p.key.as_str(), p.unit.as_str()), ("CONTROLLERS_P250", "%"));
         assert!(c.block_param_model.tables.ranges["CONTROLLERS"].contains_key(&250));
+    }
+
+    /// Real 33.02 Amp ids 129-139 (copied from the owner's walk cache): no base rows, so the
+    /// scale comes from the family's rows with the same typecode.
+    #[test]
+    fn new_ids_take_the_typecode_scale() {
+        let recs: Vec<WalkRecord> = serde_json::from_slice(include_bytes!(
+            "../tests/fixtures/axe3/cache-33.02-distort-58-ext.json"
+        ))
+        .unwrap();
+        let c = catalog_from_walk(axe3_base(), (33, 2), &recs);
+        let r = &c.block_param_model.tables.ranges["DISTORT"];
+        let got = |pid: u16| (r[&pid].scale, r[&pid].display_min, r[&pid].display_max);
+        assert_eq!(got(129), (Some(100.0), 0.0, 200.0)); // tc 1329, raw 0..2 "%"
+        assert_eq!(got(132), (Some(100.0), 0.0, 100.0));
+        for pid in [131, 133, 137, 139] {
+            assert_eq!(got(pid), (Some(10.0), 0.0, 10.0), "{pid}"); // tc 50, raw 0..1
+        }
+        assert!(!r.contains_key(&130)); // typecode-0 placeholder
+        // no same-family row: the one scale every family's rows share, else 1
+        let t = &axe3_base().block_param_model.tables;
+        assert_eq!(new_scale(t, "DISTORT", 1075), 1000.0); // CABINET, COMP, FLANGER, ...
+        assert_eq!(new_scale(t, "DISTORT", 0xdead), 1.0);
+    }
+
+    #[test]
+    fn new_id_with_empty_labels_is_not_an_empty_enum() {
+        let r = WalkRecord {
+            block: 58,
+            id: 250,
+            tc: 16,
+            min: 0.0,
+            max: 3.0,
+            def: 1.0,
+            step: 0.0,
+            labels: Some(vec![]),
+            unit: None,
+        };
+        let c = catalog_from_walk(axe3_base(), (40, 1), &[r]);
+        let t = &c.block_param_model.tables;
+        let row = &t.ranges["DISTORT"][&250];
+        assert_eq!((row.kind.as_deref(), row.enum_count), (Some("float"), None));
+        assert_eq!((row.display_min, row.display_max), (0.0, 3.0));
+        assert!(!t.enum_overrides["DISTORT"].contains_key("250"));
     }
 
     #[test]
