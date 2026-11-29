@@ -516,6 +516,17 @@ mod tests {
                 });
             }
         }
+        // defs-33.02.json has no `def`; the overlay took it from the real walk cache, so give the
+        // records the same values where the walk recorded them (PITCH 115: scale 1, not 100).
+        let real: Vec<WalkRecord> = serde_json::from_str(include_str!(
+            "../tests/fixtures/axe3/cache-33.02-pitch-110-115.json"
+        ))
+        .unwrap();
+        for r in &mut out {
+            if let Some(w) = real.iter().find(|w| (w.block, w.id) == (r.block, r.id)) {
+                r.def = w.def;
+            }
+        }
         out
     }
 
