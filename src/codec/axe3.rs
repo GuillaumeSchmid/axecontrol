@@ -89,12 +89,19 @@ pub fn parse_scene(bytes: &[u8]) -> Option<u8> {
     payload_of(bytes, FN_SET_GET_SCENE)?.first().map(|s| s & 7)
 }
 
+/// The name a write actually carries: printable ASCII only, cut at 32, trailing spaces gone
+/// (the field is space-padded, so the unit cannot tell them from padding).
+pub fn sent_name(name: &str) -> String {
+    let printable = name.chars().filter(|c| (' '..='~').contains(c));
+    let s: String = printable.take(NAME_FIELD_BYTES).collect();
+    s.trim_end_matches(' ').to_string()
+}
+
 /// fn 0x01 name write: 32-byte space-padded name, 8-to-7 packed.
 /// Non-printable-ASCII chars are dropped and the name is cut at 32.
 fn name_frame(sub: u8, pid: u16, name: &str) -> Vec<u8> {
     let mut raw = [0x20u8; NAME_FIELD_BYTES];
-    let printable = name.bytes().filter(|b| (0x20..=0x7e).contains(b));
-    for (slot, b) in raw.iter_mut().zip(printable) {
+    for (slot, b) in raw.iter_mut().zip(sent_name(name).bytes()) {
         *slot = b;
     }
     let [p0, p1] = e14(pid);

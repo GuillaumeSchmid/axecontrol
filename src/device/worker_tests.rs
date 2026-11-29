@@ -566,6 +566,26 @@ fn coalesce_folds_runs_and_stops_at_barriers() {
     assert_eq!(out, vec![sp(1, 5), sp(2, 6), Command::TapTempo, sp(1, 8)]);
 }
 
+#[test]
+fn coalesce_folds_consecutive_name_loads_only() {
+    let out = coalesce(vec![
+        Command::LoadPresetNames,
+        Command::LoadPresetNames,
+        Command::SelectPreset(1),
+        Command::SelectPreset(1),
+        Command::LoadPresetNames,
+    ]);
+    assert_eq!(
+        out,
+        vec![
+            Command::LoadPresetNames,
+            Command::SelectPreset(1),
+            Command::SelectPreset(1),
+            Command::LoadPresetNames
+        ]
+    );
+}
+
 /// Dump requests the unit received (one per grid re-read).
 fn dumps(link: &TestLink) -> usize {
     let req = axe3::build_request_preset_dump(axe3::EDIT_BUFFER);
@@ -987,6 +1007,23 @@ fn rename_updates_the_current_slot() {
         (n.len(), n[0].as_str(), n[2].as_str()),
         (512, "Renamed", "Still Blue")
     );
+}
+
+#[test]
+fn rename_applies_the_device_limits_locally() {
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    wait(&rx, names);
+    tx.send(Command::SetPresetName("Caf\u{e9}  ".into()))
+        .unwrap();
+    assert_eq!(wait(&rx, names)[0], "Caf");
+    tx.send(Command::SetPresetName(format!(
+        "{}  {}",
+        "X".repeat(31),
+        "Y"
+    )))
+    .unwrap();
+    assert_eq!(wait(&rx, names)[0], "X".repeat(31));
 }
 
 #[test]

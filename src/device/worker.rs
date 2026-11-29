@@ -8,6 +8,7 @@ use super::walk::{self, WalkError, WalkRecord, WalkTiming};
 use crate::calibration::Calibration;
 use crate::catalog::{self, Catalog};
 use crate::catalog_store;
+use crate::codec::axe3;
 use crate::codec::block_params::DecodedBlock;
 use crate::codec::body::PresetBody;
 use std::sync::Arc;
@@ -310,6 +311,10 @@ fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
                 continue;
             }
         } else {
+            // A reload right after a reload is the same work.
+            if c == Command::LoadPresetNames && out.last() == Some(&c) {
+                continue;
+            }
             group = out.len() + 1;
         }
         out.push(c);
@@ -779,8 +784,10 @@ impl Worker {
                 self.request_refresh();
             }
             Command::SetPresetName(n) => {
+                // The slot as known when the write is handled, before polls can move it.
+                let slot = self.last_preset.as_ref().map(|p| usize::from(p.0));
                 if self.with(|d| d.set_preset_name(&n)).is_some() {
-                    let slot = self.last_preset.as_ref().map(|p| usize::from(p.0));
+                    let n = axe3::sent_name(&n); // what the unit now holds
                     if let (Some(names), Some(i)) = (self.preset_names.as_mut(), slot)
                         && let Some(old) = names.get_mut(i)
                     {
