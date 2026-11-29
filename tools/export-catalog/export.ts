@@ -16,6 +16,8 @@ const { parsePresetDump, extractPresetName } = await up('devices/gen3/presetDump
 const { decodeRawPatch } = await up('devices/gen3/presetHuffman.ts');
 const { decodeGen3Body } = await up('devices/gen3/presetBody.ts');
 
+const { TYPE_BINARY_IDS } = await up('devices/gen3/gen3BodyTables.ts');
+
 const MODEL = 0x10;
 
 // Recursively sort object keys (and turn byte arrays into hex) for stable diffs.
@@ -52,6 +54,10 @@ write(join(A, 'catalog.json'), {
 
 write(join(A, 'block_param_model.json'), gen3BlockParamModel(MODEL), false);
 
+// Per-block type rosters for body.rs. Amp comes from the DISTORT enum override on the III; DynaCab is Cab-only.
+const { Amp: _amp, DynaCab: _dyna, ...rosters } = TYPE_BINARY_IDS;
+write(join(A, 'type_rosters.json'), rosters, false);
+
 const fx = join(SRC, 'test/gen3/axe-fx-iii/fixtures/devs-gift-of-tone.syx');
 copyFileSync(fx, join(F, 'gift-of-tone.syx'));
 const syx = new Uint8Array(readFileSync(fx));
@@ -66,6 +72,6 @@ write(join(F, 'gift-of-tone.body.json'), {
 }, true);
 const placed = new Set<number>((body.grid ?? []).filter((c: any) => !c.is_shunt && c.effect_id).map((c: any) => c.effect_id));
 write(join(F, 'gift-of-tone.params.json'), { blocks: readBlockParamsForModel(decoded.body, placed, MODEL) }, true);
-console.log('wrote catalog, block_param_model, 3 fixtures');
+console.log('wrote catalog, block_param_model, type_rosters, 3 fixtures');
 }
 main();

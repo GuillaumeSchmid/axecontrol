@@ -3,6 +3,7 @@
 //! (`readBlockParams`) and gen3/taper.ts (`gen3RawToDisplay`), driven by the
 //! Axe-Fx III tables exported into the catalog.
 
+use super::u16_at;
 use crate::catalog::{BlockParamTables, Catalog, RangeRow};
 use std::collections::BTreeSet;
 
@@ -34,13 +35,6 @@ pub struct DecodedBlock {
     pub channel: Option<u8>,
     pub type_name: Option<String>,
     pub params: Vec<DecodedParam>,
-}
-
-fn u16_at(body: &[u8], o: usize) -> u16 {
-    match (body.get(o), body.get(o + 1)) {
-        (Some(&a), Some(&b)) => u16::from_le_bytes([a, b]),
-        _ => 0,
-    }
 }
 
 /// taper.ts `gen3TaperIsLog`: explicit taper wins, else typecode nibble 4.
@@ -205,9 +199,11 @@ pub fn read_block_params(body: &[u8], placed: &BTreeSet<u16>, cat: &Catalog) -> 
                 .filter(|e| {
                     placed.contains(e) && t.family_by_effect_id.get(&e.to_string()) == Some(family)
                 })
-                .count() as u8;
+                .count() as u8; // at most INSTANCE_SPAN (4)
         if *family == layout.amp_family {
-            for ch in 0..layout.amp_channels.min(255) as u8 {
+            for ch in 0..layout.amp_channels.min(255) as u8
+            /* clamped */
+            {
                 out.push(ctx.decode_one(eid, family, header, instance, Some(ch)));
             }
         } else {

@@ -24,3 +24,11 @@ pub enum DecodeError {
     #[error("huffman: {0}")]
     Huffman(String),
 }
+
+/// Little-endian u16 at byte offset `o`; 0 when out of range (bodies are untrusted).
+pub(crate) fn u16_at(d: &[u8], o: usize) -> u16 {
+    match (d.get(o), d.get(o + 1)) {
+        (Some(&a), Some(&b)) => u16::from_le_bytes([a, b]),
+        _ => 0,
+    }
+}

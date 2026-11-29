@@ -3,25 +3,25 @@
 //! v0.7.0 (Apache-2.0): gen3/presetBody.ts `decodeGen3Body`. Modifiers, scene
 //! controllers and the amp1 convenience map are not ported (not needed yet).
 
-use super::DecodeError;
+use super::{DecodeError, u16_at};
 use crate::catalog::Catalog;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-/// presetBody.ts DEVICE_PROFILES[MODEL_AXE_FX_III].gridRows / gridCols.
+/// presetBody.ts:165-168 DEVICE_PROFILES[MODEL_AXE_FX_III].gridRows / gridCols.
 const GRID_ROWS: usize = 6;
 const GRID_COLS: usize = 14;
-/// presetBody.ts GRID_BASE.
+/// presetBody.ts:379 GRID_BASE.
 const GRID_BASE: usize = 0x104;
-/// presetBody.ts BLOCK_HEADER_WORDS.
+/// presetBody.ts:50 BLOCK_HEADER_WORDS.
 const BLOCK_HEADER_WORDS: usize = 23;
-/// presetBody.ts HEADER_SIGNATURE_GAP (bytes).
+/// presetBody.ts:55 HEADER_SIGNATURE_GAP (bytes).
 const HEADER_SIGNATURE_GAP: usize = 12;
-/// presetBody.ts SCENE_MIDI_EID / SCENE_MIDI_NAME.
+/// presetBody.ts:375-376 SCENE_MIDI_EID / SCENE_MIDI_NAME.
 const SCENE_MIDI_EID: u16 = 190;
 const SCENE_MIDI_NAME: &str = "Scene MIDI";
 
-/// presetBody.ts EFFECT_BASES: grid effect id -> block family (instances 1..4 = base..base+3).
+/// presetBody.ts:236-244 EFFECT_BASES: grid effect id -> block family (instances 1..4 = base..base+3).
 const EFFECT_BASES: &[(u16, &str)] = &[
     (37, "Input"),
     (42, "Output"),
@@ -60,7 +60,7 @@ const EFFECT_BASES: &[(u16, &str)] = &[
     (191, "Multiplexer"),
 ];
 
-/// presetBody.ts typeLocations for the Axe-Fx III (SHARED_TYPE_LOCS + Amp/Delay/Reverb at
+/// presetBody.ts:109-119 (SHARED_TYPE_LOCS) and :179 (III typeLocations: Amp/Delay/Reverb at
 /// header word 17, Comp at param word 6). Blocks not listed have no type.
 #[derive(Clone, Copy)]
 enum TypeLoc {
@@ -104,13 +104,6 @@ pub struct PresetBody {
     pub scene_names: Vec<String>,
     pub grid: Vec<GridCell>,
     pub blocks: Vec<Block>,
-}
-
-fn u16_at(d: &[u8], o: usize) -> u16 {
-    match (d.get(o), d.get(o + 1)) {
-        (Some(&a), Some(&b)) => u16::from_le_bytes([a, b]),
-        _ => 0,
-    }
 }
 
 fn effect_family(eid: u16) -> Option<&'static str> {
@@ -184,11 +177,11 @@ fn parse_grid(d: &[u8]) -> Vec<GridCell> {
             };
             out.push(GridCell {
                 effect_id: eid,
-                row: row as u8,
-                col: col as u8,
+                row: row as u8, // < GRID_ROWS (6)
+                col: col as u8, // < GRID_COLS (14)
                 route_flag: flag,
                 name,
-                from_rows: (0..GRID_ROWS as u8)
+                from_rows: (0..GRID_ROWS as u8) // 6 fits
                     .filter(|r| flag & (1 << r) != 0)
                     .collect(),
                 is_shunt,
@@ -354,7 +347,11 @@ mod tests {
         for (c, w) in got.iter().zip(want) {
             let rows: Vec<u8> = w["from_rows"]
                 .as_array()
-                .map(|a| a.iter().map(|v| v.as_u64().unwrap() as u8).collect())
+                .map(|a| {
+                    a.iter()
+                        .map(|v| u8::try_from(v.as_u64().unwrap()).unwrap())
+                        .collect()
+                })
                 .unwrap_or_default();
             assert_eq!(u64::from(c.effect_id), w["effect_id"].as_u64().unwrap());
             assert_eq!(u64::from(c.row), w["row"].as_u64().unwrap());
