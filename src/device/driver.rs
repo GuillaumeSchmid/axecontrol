@@ -418,7 +418,8 @@ impl Axe3Driver {
         let mut names = Vec::new();
         for i in 0..max {
             progress(i);
-            // fw 33.02 does not echo the index: the reply is paired with its request.
+            // ponytail: fw 33.02 echoes c=0, so a reply is paired with its request by order
+            // only; the check below catches a shifted list at one slot, not every shift.
             match self.query(
                 &axe3::build_query_preset_name(i),
                 QUERY_TIMEOUT,
@@ -428,6 +429,11 @@ impl Axe3Driver {
                 Ok((_, name)) => names.push(name),
                 Err(_) => break,
             }
+        }
+        // The current preset's directory name must be the unit's patch name.
+        let (n, patch) = self.preset_ref()?;
+        if names.get(usize::from(n)).is_some_and(|d| *d != patch) {
+            return Err(DriverError::InvalidArgument("preset names out of step"));
         }
         Ok(names)
     }
@@ -863,10 +869,40 @@ mod tests {
         sysex::build(0x10, 0x01, &p)
     }
 
+    /// The unit's answer to the patch name query: preset 0 called `name`.
+    fn patch_reply(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut p = vec![0, 0];
+        p.extend(name.bytes().chain(std::iter::repeat(0x20)).take(32));
+        (
+            axe3::build_query_patch_name(),
+            vec![sysex::build(0x10, axe3::FN_QUERY_PATCH_NAME, &p)],
+        )
+    }
+
+    #[test]
+    fn preset_names_fail_when_shifted_by_one() {
+        let q = axe3::build_query_preset_name;
+        // The unit is on "A" at preset 0, but every reply arrived one late.
+        let fake = FakeLink::scripted(vec![
+            (q(0), vec![name_reply("Z")]),
+            (q(1), vec![name_reply("A")]),
+            patch_reply("A"),
+        ]);
+        let r = driver(&fake).preset_names(2, &mut |_| {});
+        assert!(
+            matches!(
+                r,
+                Err(DriverError::InvalidArgument("preset names out of step"))
+            ),
+            "{r:?}"
+        );
+    }
+
     #[test]
     fn preset_names_stop_at_first_nonzero_status() {
         let q = axe3::build_query_preset_name;
         let fake = FakeLink::scripted(vec![
+            patch_reply("A"),
             (q(0), vec![name_reply("A")]),
             (q(1), vec![name_reply("<EMPTY>")]),
             (q(2), vec![end_reply()]),
@@ -880,7 +916,7 @@ mod tests {
         assert_eq!(seen, [0, 1, 2]);
         assert_eq!(
             fake.sent(),
-            vec![q(0), q(1), q(2)],
+            vec![q(0), q(1), q(2), axe3::build_query_patch_name()],
             "only queries, in order"
         );
     }
@@ -888,9 +924,9 @@ mod tests {
     #[test]
     fn preset_names_stop_at_max() {
         let q = axe3::build_query_preset_name;
-        let fake = FakeLink::scripted(vec![(q(0), vec![name_reply("A")])]);
+        let fake = FakeLink::scripted(vec![(q(0), vec![name_reply("A")]), patch_reply("A")]);
         assert_eq!(driver(&fake).preset_names(1, &mut |_| {}).unwrap(), ["A"]);
-        assert_eq!(fake.sent(), vec![q(0)]);
+        assert_eq!(fake.sent(), vec![q(0), axe3::build_query_patch_name()]);
     }
 
     #[test]
