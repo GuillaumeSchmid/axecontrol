@@ -76,6 +76,48 @@ impl FakeLink {
     }
 }
 
+/// Directory size of the owner's unit (fw 33.02): 0x2a answers status 0x05 from 512 on.
+const DIRECTORY: u16 = 512;
+const NAMES: &str = include_str!("../../tests/fixtures/axe3/preset-names.jsonl");
+
+/// A preset-directory reply: preset 0 is the loaded dump (a rename sticks), the fixture's
+/// captured names at their indexes, `<EMPTY>` elsewhere below `DIRECTORY`, status 5 past it.
+fn directory_reply(index: u16, name: &str) -> Vec<u8> {
+    let fixture = NAMES.lines().find_map(|l| {
+        let v: serde_json::Value = serde_json::from_str(l).ok()?;
+        (v["c"] == index && v["status"] == 0).then(|| v["name"].as_str().map(String::from))?
+    });
+    let (status, name) = match index {
+        0 => (0, name.to_string()),
+        i if i >= DIRECTORY => (5, String::new()),
+        _ => (0, fixture.unwrap_or_else(|| "<EMPTY>".into())),
+    };
+    let mut raw = [0x20u8; 32];
+    raw[31] = 0;
+    for (slot, b) in raw.iter_mut().zip(name.bytes().take(31)) {
+        *slot = b;
+    }
+    let mut p = vec![
+        axe3::SUB_PRESET_NAME,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        status,
+        0,
+        32,
+        0,
+    ];
+    p.extend(sysex::pack_septets_chunked(&raw));
+    sysex::build(axe3::MODEL, axe3::FN_PARAMETER_SETGET, &p)
+}
+
 fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String) -> Vec<Vec<u8>> {
     let Some(f) = sysex::parse(frame) else {
         return vec![];
@@ -93,6 +135,10 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String) -> Vec<Vec<u8
             let mut p = vec![0, 0];
             p.extend(name.bytes().chain(std::iter::repeat(0x20)).take(32));
             reply(axe3::FN_QUERY_PATCH_NAME, &p)
+        }
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [axe3::SUB_PRESET_NAME, p @ ..]) => {
+            let index = p.get(5..7).map_or(0, |c| sysex::decode14(c[0], c[1]));
+            vec![directory_reply(index, name)]
         }
         (axe3::MODEL, axe3::FN_PARAMETER_SETGET, p) => {
             if let Some(n) = axe3::parse_set_preset_name(p) {
@@ -147,5 +193,18 @@ mod tests {
         fake.send(&axe3::build_query_patch_name()).unwrap();
         let reply = fake.recv(Duration::ZERO).unwrap().unwrap();
         assert_eq!(axe3::parse_patch_name(&reply), Some((0, "X".into())));
+    }
+
+    #[test]
+    fn directory_serves_fixture_names_then_ends_at_512() {
+        let mut fake = FakeLink::from_preset_file("tests/fixtures/axe3/gift-of-tone.syx").unwrap();
+        let mut name = |i| {
+            fake.send(&axe3::build_query_preset_name(i)).unwrap();
+            axe3::parse_preset_name(&fake.recv(Duration::ZERO).unwrap().unwrap()).unwrap()
+        };
+        assert_eq!(name(0), Ok((0, "Devs Gift Of Tone".into())));
+        assert_eq!(name(2), Ok((0, "Still Blue".into())));
+        assert_eq!(name(300), Ok((0, "<EMPTY>".into())));
+        assert_eq!(name(512), Err(5));
     }
 }

@@ -408,6 +408,27 @@ impl Axe3Driver {
         self.send(&axe3::build_switch_preset(n))
     }
 
+    /// Stored preset names from index 0 until the first non-zero status (past the end of the
+    /// directory) or `max`. Read-only: only directory queries go out. `progress` gets the
+    /// count read so far before each query. The first unanswered query aborts the load.
+    pub fn preset_names(&mut self, max: u16, progress: &mut dyn FnMut(u16)) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for i in 0..max {
+            progress(i);
+            // fw 33.02 does not echo the index: the reply is paired with its request.
+            match self.query(
+                &axe3::build_query_preset_name(i),
+                QUERY_TIMEOUT,
+                "preset name query",
+                axe3::parse_preset_name,
+            )? {
+                Ok((_, name)) => names.push(name),
+                Err(_) => break,
+            }
+        }
+        Ok(names)
+    }
+
     pub fn set_preset_name(&mut self, name: &str) -> Result<()> {
         self.send(&axe3::build_set_preset_name(name))
     }
@@ -790,6 +811,96 @@ mod tests {
         d.set_tempo(250).unwrap();
         d.select_preset(1023).unwrap();
         assert_eq!(fake.sent().len(), 3);
+    }
+
+    fn name_reply(name: &str) -> Vec<u8> {
+        let mut raw = [0x20u8; 32];
+        raw[..name.len()].copy_from_slice(name.as_bytes());
+        raw[31] = 0;
+        let mut p = vec![
+            axe3::SUB_PRESET_NAME,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            32,
+            0,
+        ];
+        p.extend(sysex::pack_septets_chunked(&raw));
+        sysex::build(0x10, 0x01, &p)
+    }
+
+    fn end_reply() -> Vec<u8> {
+        let mut p = vec![
+            axe3::SUB_PRESET_NAME,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            32,
+            0,
+        ];
+        p.extend(sysex::pack_septets_chunked(&[0x20; 32]));
+        sysex::build(0x10, 0x01, &p)
+    }
+
+    #[test]
+    fn preset_names_stop_at_first_nonzero_status() {
+        let q = axe3::build_query_preset_name;
+        let fake = FakeLink::scripted(vec![
+            (q(0), vec![name_reply("A")]),
+            (q(1), vec![name_reply("<EMPTY>")]),
+            (q(2), vec![end_reply()]),
+            (q(3), vec![name_reply("never asked")]),
+        ]);
+        let mut seen = vec![];
+        let names = driver(&fake)
+            .preset_names(10, &mut |i| seen.push(i))
+            .unwrap();
+        assert_eq!(names, ["A", "<EMPTY>"]);
+        assert_eq!(seen, [0, 1, 2]);
+        assert_eq!(
+            fake.sent(),
+            vec![q(0), q(1), q(2)],
+            "only queries, in order"
+        );
+    }
+
+    #[test]
+    fn preset_names_stop_at_max() {
+        let q = axe3::build_query_preset_name;
+        let fake = FakeLink::scripted(vec![(q(0), vec![name_reply("A")])]);
+        assert_eq!(driver(&fake).preset_names(1, &mut |_| {}).unwrap(), ["A"]);
+        assert_eq!(fake.sent(), vec![q(0)]);
+    }
+
+    #[test]
+    fn preset_names_abort_on_timeout() {
+        let q = axe3::build_query_preset_name;
+        let fake = FakeLink::scripted(vec![(q(0), vec![name_reply("A")])]);
+        let r = driver(&fake).preset_names(10, &mut |_| {});
+        assert!(matches!(r, Err(DriverError::Timeout(_))), "{r:?}");
+        assert_eq!(
+            fake.sent(),
+            vec![q(0), q(1)],
+            "nothing after the silent query"
+        );
     }
 
     #[test]
