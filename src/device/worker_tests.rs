@@ -23,6 +23,8 @@ struct TestLink {
     mute_tuner: Arc<AtomicBool>,
     /// Definition-walk queries still answered (0: none, as FakeLink).
     walk_budget: Arc<AtomicUsize>,
+    /// Each preset-name query takes 1 ms (so a command can land mid-load).
+    slow_names: Arc<AtomicBool>,
 }
 
 impl TestLink {
@@ -35,6 +37,7 @@ impl TestLink {
             mute: Default::default(),
             mute_tuner: Default::default(),
             walk_budget: Default::default(),
+            slow_names: Default::default(),
         }
     }
 
@@ -49,6 +52,10 @@ impl TestLink {
 /// A fn 0x01 self-describe query (definition, enum label, value view), never a write.
 fn is_walk_query(f: &[u8]) -> bool {
     f.len() == 23 && f[5] == 0x01 && matches!(f[6], 0x1c | 0x1f | 0x00) && f[7] == 0
+}
+
+fn is_name_query(f: &[u8]) -> bool {
+    f.len() == 23 && f[5] == 0x01 && f[6] == axe3::SUB_PRESET_NAME
 }
 
 fn is_def_query(f: &[u8]) -> bool {
@@ -87,6 +94,9 @@ impl Link for TestLink {
                 self.inject.lock().unwrap().push_back(walk_reply(frame));
             }
             return self.fake.send(frame); // recorded; FakeLink answers it nothing
+        }
+        if is_name_query(frame) && self.slow_names.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
         }
         if self.mute.load(Ordering::SeqCst)
             || (self.mute_tuner.load(Ordering::SeqCst) && frame == axe3::build_tuner_poll())
@@ -919,4 +929,96 @@ fn read_definitions_retries() {
     assert!(!dir.join("axe3-33.01.failed").exists(), "marker removed");
     assert!(cache.exists(), "the retry is cached");
     assert!(link.fake.sent().iter().any(|f| is_def_query(f)));
+}
+
+fn names(e: &Event) -> Option<Vec<String>> {
+    match e {
+        Event::PresetNames(n) => Some(n.clone()),
+        _ => None,
+    }
+}
+
+fn name_queries(link: &TestLink) -> usize {
+    link.fake.sent().iter().filter(|f| is_name_query(f)).count()
+}
+
+#[test]
+fn names_load_once_after_the_first_grid() {
+    let link = TestLink::new();
+    let (tx, rx) = start(&link, timing());
+    tx.send(Command::Connect).unwrap();
+    let mut grid_first = false;
+    let n = wait(&rx, |e| {
+        grid_first |= is_grid(e).is_some();
+        names(e)
+    });
+    assert!(grid_first, "names before the first grid");
+    assert_eq!(n.len(), 512);
+    assert_eq!(n[0], "Devs Gift Of Tone");
+    assert_eq!(n[2], "Still Blue");
+    assert_eq!(
+        name_queries(&link),
+        513,
+        "0..=511 and the status-5 reply at 512"
+    );
+    // A re-read (a broadcast-driven refresh) does not reload.
+    tx.send(Command::Refresh).unwrap();
+    wait(&rx, is_grid);
+    assert_eq!(name_queries(&link), 513);
+}
+
+#[test]
+fn load_preset_names_reloads() {
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    wait(&rx, names);
+    tx.send(Command::LoadPresetNames).unwrap();
+    wait(&rx, |e| {
+        matches!(e, Event::PresetNamesProgress(0)).then_some(())
+    });
+    assert_eq!(wait(&rx, names).len(), 512);
+    assert_eq!(name_queries(&link), 2 * 513);
+}
+
+#[test]
+fn rename_updates_the_current_slot() {
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    wait(&rx, names);
+    tx.send(Command::SetPresetName("Renamed".into())).unwrap();
+    let n = wait(&rx, names);
+    assert_eq!(
+        (n.len(), n[0].as_str(), n[2].as_str()),
+        (512, "Renamed", "Still Blue")
+    );
+}
+
+#[test]
+fn commands_wait_during_name_load() {
+    let link = TestLink::new();
+    link.slow_names.store(true, Ordering::SeqCst);
+    let (tx, rx) = connected(&link, timing());
+    wait(&rx, |e| {
+        matches!(e, Event::PresetNamesProgress(64)).then_some(())
+    });
+    tx.send(sp(66, 1, 1234)).unwrap();
+    tx.send(sp(66, 1, 1235)).unwrap();
+    wait(&rx, |e| {
+        assert!(
+            !matches!(e, Event::ParamAck { .. }),
+            "the write ran before the load ended"
+        );
+        names(e)
+    });
+    wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
+    let sent = link.fake.sent();
+    let at = sent
+        .iter()
+        .position(|f| *f == axe3::build_set_param(66, 1, 1235))
+        .expect("coalesced write sent");
+    assert!(at > sent.iter().rposition(|f| is_name_query(f)).unwrap());
+    assert!(
+        !sent.contains(&axe3::build_set_param(66, 1, 1234)),
+        "coalesced"
+    );
 }

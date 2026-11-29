@@ -2,7 +2,7 @@
 //! Behaviour per the Task 8 brief and controller rulings (coalescing, broadcast refresh,
 //! polling, capture, Link error = device gone).
 
-use super::driver::{Axe3Driver, DriverError};
+use super::driver::{Axe3Driver, DriverError, PRESET_COUNT};
 use super::link::{Dir, Link, LinkError};
 use super::walk::{self, WalkError, WalkRecord, WalkTiming};
 use crate::calibration::Calibration;
@@ -54,6 +54,8 @@ pub enum Command {
     CancelWalk,
     /// Walk the unit's definitions again after a failed walk (clears the failure marker).
     ReadDefinitions,
+    /// Re-read the stored preset names (also done once per connection).
+    LoadPresetNames,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +102,10 @@ pub enum Event {
     /// No cache, and an earlier walk of this firmware failed with this error: not walked
     /// again until `Command::ReadDefinitions`.
     WalkBlocked(String),
+    /// The preset-name load is running; this many names are read.
+    PresetNamesProgress(u16),
+    /// The unit's preset directory, index = preset number (its length is the slot count).
+    PresetNames(Vec<String>),
     Frame {
         dir: Dir,
         at: Instant,
@@ -275,6 +281,8 @@ struct Worker {
     last_tempo: Option<u16>,
     last_scene: Option<u8>,
     last_preset: Option<(u16, String)>,
+    /// The directory from the last name load of this connection.
+    preset_names: Option<Vec<String>>,
     next_tuner: Instant,
     next_slow: Instant,
 }
@@ -343,6 +351,7 @@ impl Worker {
             last_tempo: None,
             last_scene: None,
             last_preset: None,
+            preset_names: None,
             next_tuner: now,
             next_slow: now,
         }
@@ -504,6 +513,7 @@ impl Worker {
         self.last_tempo = None;
         self.last_scene = None;
         self.last_preset = None;
+        self.preset_names = None;
         let now = Instant::now();
         (self.next_tuner, self.next_slow) = (now, now);
         // ponytail: the link has no port name; add one to `Link` when the UI shows it.
@@ -523,6 +533,7 @@ impl Worker {
             walked: false,
         });
         self.reread();
+        self.load_names(); // before a walk: about 0.6 s against minutes
         if cached.is_none() && !matches!(self.store, Store::Off) && self.drv.is_some() {
             // A unit that froze on an earlier walk is not walked again unasked.
             match self.store.failed(firmware) {
@@ -610,7 +621,7 @@ impl Worker {
         };
         let Some(d) = self.drv.as_mut() else { return };
         let r = d.walk_definitions(&plan, &mut progress, cancel, timing, &mut before_send);
-        self.queued = queued;
+        self.queued.extend(queued);
         self.note_broadcast();
         let records = match r {
             Ok(r) if !r.is_empty() => r,
@@ -650,6 +661,34 @@ impl Worker {
             walked: true,
         });
         self.reread();
+    }
+
+    /// Read the preset directory. Polls pause; commands that arrive queue and run after it
+    /// (as during the walk). The first unanswered query aborts it with an error.
+    fn load_names(&mut self) {
+        let mut queued = Vec::new();
+        let (ev_tx, repaint, rx) = (&self.ev_tx, &self.repaint, &mut self.cmd_rx);
+        let Some(d) = self.drv.as_mut() else { return };
+        let mut progress = |i: u16| {
+            if i.is_multiple_of(64) {
+                let _ = ev_tx.send(Event::PresetNamesProgress(i));
+                repaint();
+            }
+            while let Ok(c) = rx.try_recv() {
+                queued.push(c);
+            }
+        };
+        let r = d.preset_names(PRESET_COUNT, &mut progress);
+        self.queued.extend(queued);
+        self.note_broadcast();
+        match r {
+            Ok(names) => {
+                self.silent_polls = 0;
+                self.preset_names = Some(names.clone());
+                self.emit(Event::PresetNames(names));
+            }
+            Err(e) => self.fail(e),
+        }
     }
 
     /// Re-read preset name and grid.
@@ -705,6 +744,7 @@ impl Worker {
                 }
             }
             Command::Refresh => self.request_refresh(),
+            Command::LoadPresetNames => self.load_names(),
             Command::SetParam { eid, pid, value } => {
                 if self.with(|d| d.set_param(eid, pid, value)).is_some() {
                     // The unit broadcasts nothing after host writes; confirm once the run ends.
@@ -740,6 +780,14 @@ impl Worker {
             }
             Command::SetPresetName(n) => {
                 if self.with(|d| d.set_preset_name(&n)).is_some() {
+                    let slot = self.last_preset.as_ref().map(|p| usize::from(p.0));
+                    if let (Some(names), Some(i)) = (self.preset_names.as_mut(), slot)
+                        && let Some(old) = names.get_mut(i)
+                    {
+                        *old = n;
+                        let names = names.clone();
+                        self.emit(Event::PresetNames(names));
+                    }
                     self.request_refresh();
                 }
             }
