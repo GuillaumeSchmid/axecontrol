@@ -1,3 +1,4 @@
+mod codec;
 mod ui;
 
 fn main() -> eframe::Result {
