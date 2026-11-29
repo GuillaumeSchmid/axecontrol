@@ -6,7 +6,7 @@
 use super::link::{Dir, Link, LinkError, Request, request};
 use crate::calibration::Calibration;
 use crate::catalog::Catalog;
-use crate::codec::block_params::{DecodedBlock, read_block_params};
+use crate::codec::block_params::{DecodedBlock, read_block_params, type_param_for};
 use crate::codec::body::{PresetBody, decode_body};
 use crate::codec::{DecodeError, axe3, preset, sysex};
 use std::collections::BTreeSet;
@@ -99,17 +99,6 @@ fn placed(body: &PresetBody) -> BTreeSet<u16> {
         .filter(|c| !c.is_shunt && c.effect_id > 0)
         .map(|c| c.effect_id)
         .collect()
-}
-
-/// devices.ts `modelSelectorPid`: `<FAM>_MODEL` where it exists, else `<FAM>_TYPE`.
-fn type_pid(cat: &Catalog, family: &str) -> Option<u16> {
-    let find = |suffix: &str| {
-        let key = format!("{family}_{suffix}");
-        cat.params_for(family)
-            .find(|p| p.key == key)
-            .map(|p| p.param_id)
-    };
-    find("MODEL").or_else(|| find("TYPE"))
 }
 
 fn check(ok: bool, what: &'static str) -> Result<()> {
@@ -315,7 +304,7 @@ impl Axe3Driver {
             .cat
             .family_for_effect(eid)
             .ok_or(DriverError::InvalidArgument("unknown effect id"))?;
-        let pid = type_pid(self.cat, &fam.family)
+        let pid = type_param_for(&self.cat.block_param_model.tables, &fam.family)
             .ok_or(DriverError::InvalidArgument("family has no type selector"))?;
         self.set_param(eid, pid, value)
     }

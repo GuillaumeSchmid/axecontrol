@@ -1,8 +1,9 @@
 #![allow(dead_code)] // re-includes whole modules; only a slice is used
 
 //! Read-only hardware check: identify, firmware, patch name and one edit-buffer dump.
-//! Sends no writes. Saves the dump to tests/fixtures/axe3/live-editbuffer.syx.
-//! Run with the unit connected and AxeEdit closed: `cargo run --example probe`.
+//! Sends no writes. Saves the dump to the path in argv[1], default `target/probe-capture.syx`
+//! (never the committed fixture). Run with the unit connected and AxeEdit closed:
+//! `cargo run --example probe [out.syx]`.
 
 #[path = "../src/calibration.rs"]
 mod calibration;
@@ -16,7 +17,7 @@ mod device;
 use device::driver::Axe3Driver;
 use device::link::{Dir, MidirLink};
 
-const OUT: &str = "tests/fixtures/axe3/live-editbuffer.syx";
+const OUT: &str = "target/probe-capture.syx";
 
 /// Logs a frame: hex when short, length otherwise.
 fn show(dir: Dir, f: &[u8]) {
@@ -41,9 +42,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (n, name) = d.preset_ref()?;
     println!("preset {n}: {name:?}");
 
+    let out = std::env::args().nth(1).unwrap_or_else(|| OUT.into());
     let (frames, raw) = d.dump()?;
-    std::fs::write(OUT, frames.concat())?;
-    println!("saved {} frames to {OUT}", frames.len());
+    std::fs::write(&out, frames.concat())?;
+    println!("saved {} frames to {out}", frames.len());
     let body = codec::body::decode_body(&raw, cat)?;
     println!("scenes: {:?}", body.scene_names);
     for c in body.grid.iter().filter(|c| !c.is_shunt && c.effect_id > 0) {
