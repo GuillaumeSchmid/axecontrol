@@ -11,7 +11,7 @@
 
 use super::link::{Link, LinkError, Request, request};
 use crate::catalog::Catalog;
-use crate::codec::axe3::MODEL;
+use crate::codec::axe3::{self, MODEL};
 use crate::codec::sysex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -247,13 +247,8 @@ fn decode_reply(f: &[u8]) -> Option<Reply> {
         return None;
     }
     let view = inner[0];
-    let cnt = usize::from(inner[13]) | usize::from(inner[14]) << 7;
-    if cnt < 1 {
-        return None;
-    }
-    let septets = (cnt * 8).div_ceil(7);
-    let raw = sysex::unpack_septets_chunked(inner.get(15..15 + septets)?, cnt)?;
-    if view == VIEW_DEFINITION && cnt == 36 {
+    let raw = axe3::fn01_data(inner).filter(|r| !r.is_empty())?;
+    if view == VIEW_DEFINITION && raw.len() == 36 {
         let u = |o: usize| u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
         let fl = |o: usize| f32::from_bits(u(o));
         let (min, max, scale, def, step) = (fl(8), fl(12), fl(16), fl(20), fl(24));

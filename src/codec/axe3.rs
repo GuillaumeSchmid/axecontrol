@@ -26,6 +26,8 @@ pub const SUB_ACTION_SET_TYPED: [u8; 2] = [0x09, 0x00];
 pub const SUB_ACTION_SWITCH_PRESET: [u8; 2] = [0x27, 0x00];
 pub const SUB_ACTION_SET_PRESET_NAME: u8 = 0x28;
 pub const SUB_ACTION_SET_SCENE_NAME: u8 = 0x2b;
+/// Preset directory: one stored preset's name per query (read-only).
+pub const SUB_PRESET_NAME: u8 = 0x2a;
 pub const SUB_PAGE_TUNER_OPEN: u8 = 0x1e;
 pub const SUB_PAGE_TUNER_CLOSE: u8 = 0x08;
 pub const SUB_STATE_READ: u8 = 0x19;
@@ -120,6 +122,44 @@ pub fn parse_set_preset_name(payload: &[u8]) -> Option<String> {
     };
     let raw = sysex::unpack_septets_chunked(rest, NAME_FIELD_BYTES)?;
     Some(decode_name(&raw))
+}
+
+/// The data bytes of a fn 0x01 body (`inner`, from the sub byte on): the u14 count at
+/// `inner[13..15]`, then that many bytes 8-to-7 packed. `None` if short or truncated.
+pub fn fn01_data(inner: &[u8]) -> Option<Vec<u8>> {
+    let cnt = usize::from(decode14(*inner.get(13)?, *inner.get(14)?));
+    let septets = (cnt * 8).div_ceil(7);
+    sysex::unpack_septets_chunked(inner.get(15..15 + septets)?, cnt)
+}
+
+// ---- preset directory ----
+
+/// Name of stored preset `index` (fn 0x01 sub 0x2a, index in the `c` field).
+pub fn build_query_preset_name(index: u16) -> Vec<u8> {
+    let [a, b] = e14(index);
+    frame(
+        FN_PARAMETER_SETGET,
+        &[SUB_PRESET_NAME, 0, 0, 0, 0, 0, a, b, 0, 0, 0, 0, 0, 0, 0],
+    )
+}
+
+/// `Ok((c, name))` for status 0, `Err(status)` past the end of the directory, `None` if
+/// malformed. `c` is the reply's own index field; fw 33.02 leaves it 0, so callers pair
+/// replies with their requests. The name stops at its NUL (stale bytes may follow).
+pub fn parse_preset_name(bytes: &[u8]) -> Option<Result<(u16, String), u8>> {
+    let p = payload_of(bytes, FN_PARAMETER_SETGET)?;
+    if p.first() != Some(&SUB_PRESET_NAME) || p.len() < 15 {
+        return None;
+    }
+    if p[11] != 0 {
+        return Some(Err(p[11]));
+    }
+    let raw = fn01_data(p)?;
+    if raw.len() != NAME_FIELD_BYTES {
+        return None;
+    }
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    Some(Ok((decode14(p[6], p[7]), decode_name(&raw[..end]))))
 }
 
 // ---- patch ----
@@ -531,6 +571,70 @@ mod tests {
             0.0
         );
     }
+    fn preset_name_fixture() -> Vec<serde_json::Value> {
+        include_str!("../../tests/fixtures/axe3/preset-names.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn unhex(s: &serde_json::Value) -> Vec<u8> {
+        s.as_str()
+            .unwrap()
+            .split(' ')
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn query_preset_name_frame_bytes() {
+        assert_eq!(
+            build_query_preset_name(1),
+            h("f0 00 01 74 10 01 2a 00 00 00 00 00 01 00 00 00 00 00 00 00 00 3f f7")
+        );
+        for v in preset_name_fixture() {
+            let c = v["c"].as_u64().unwrap() as u16;
+            assert_eq!(build_query_preset_name(c), unhex(&v["tx"]), "c={c}");
+        }
+    }
+
+    #[test]
+    fn preset_name_parses_real_replies() {
+        for v in preset_name_fixture() {
+            let got = parse_preset_name(&unhex(&v["rx"]));
+            let want = match v["name"].as_str() {
+                // fw 33.02 leaves the reply's index field 0
+                Some(n) => Ok((0, n.to_string())),
+                None => Err(v["status"].as_u64().unwrap() as u8),
+            };
+            assert_eq!(got, Some(want), "c={}", v["c"]);
+        }
+    }
+
+    #[test]
+    fn preset_name_status_05_is_past_the_end() {
+        let f = h(
+            "F0 00 01 74 10 01 2A 00 00 00 00 00 00 00 00 00 00 05 00 20 00 1E 11 29 55 \
+                   02 51 32 3E 00 18 2D 42 02 51 4A 73 3A 08 04 02 01 00 40 20 10 08 04 02 01 \
+                   00 40 20 10 08 04 00 00 1C F7",
+        );
+        assert_eq!(parse_preset_name(&f), Some(Err(5)));
+    }
+
+    #[test]
+    fn preset_name_rejects_malformed() {
+        let ok = unhex(&preset_name_fixture()[0]["rx"]);
+        for n in 0..ok.len() {
+            assert_eq!(parse_preset_name(&ok[..n]), None, "truncated to {n}");
+        }
+        assert_eq!(parse_preset_name(&build_query_preset_name(0)), None);
+        assert_eq!(parse_preset_name(&build_set_scene(1)), None);
+        let mut bad = ok.clone();
+        bad[30] ^= 1; // checksum now wrong
+        assert_eq!(parse_preset_name(&bad), None);
+        assert_eq!(parse_preset_name(&[0xff; 64]), None);
+    }
+
     #[test]
     fn builders_never_panic_on_out_of_range() {
         let _ = build_set_bypass(u16::MAX, true);
