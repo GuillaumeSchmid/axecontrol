@@ -4,7 +4,7 @@ use crate::codec::block_params::DecodedBlock;
 use crate::codec::body::PresetBody;
 use crate::device::link::Dir;
 use crate::device::worker::Event;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 const FRAME_CAP: usize = 5000;
@@ -32,6 +32,8 @@ pub struct AppState {
     pub selected: Option<u16>,
     pub frames: VecDeque<(Dir, Instant, Vec<u8>)>,
     pub last_error: Option<String>,
+    /// Raw per (eid, channel, pid) as last read from the device; only `Event::Grid` fills it.
+    pub last_read: BTreeMap<(u16, Option<u8>, u16), u16>,
 }
 
 impl Default for AppState {
@@ -47,6 +49,7 @@ impl Default for AppState {
             selected: None,
             frames: VecDeque::new(),
             last_error: None,
+            last_read: BTreeMap::new(),
         }
     }
 }
@@ -73,6 +76,11 @@ impl AppState {
                 p.value = value;
             }
         }
+    }
+
+    /// Double-click reset target: the raw last read from the device.
+    pub fn reset_target(&self, eid: u16, ch: Option<u8>, pid: u16) -> Option<u16> {
+        self.last_read.get(&(eid, ch, pid)).copied()
     }
 
     pub fn set_bypass_local(&mut self, eid: u16, bypassed: bool) {
@@ -125,6 +133,14 @@ impl AppState {
             }
             Event::Preset { number, name } => self.preset = Some((number, name)),
             Event::Grid { body, blocks } => {
+                self.last_read = blocks
+                    .iter()
+                    .flat_map(|b| {
+                        b.params
+                            .iter()
+                            .map(|p| ((b.effect_id, b.channel, p.param_id), p.raw))
+                    })
+                    .collect();
                 self.body = Some(body);
                 self.blocks = blocks;
             }
@@ -205,6 +221,43 @@ mod tests {
         );
         assert_eq!(b.scene_channels[2], 'D');
         assert_eq!(b.scene_channels[1], 'A');
+    }
+
+    #[test]
+    fn reset_target_survives_local_edits() {
+        use crate::codec::block_params::{DecodedBlock, DecodedParam};
+        let blk = |raw| DecodedBlock {
+            effect_id: 58,
+            family: "DISTORT".into(),
+            slug: "amp".into(),
+            instance: 1,
+            channel: Some(0),
+            type_name: None,
+            params: vec![DecodedParam {
+                param_id: 3,
+                name: "X".into(),
+                label: "X".into(),
+                kind: None,
+                raw,
+                value: None,
+                unit: None,
+                enum_label: None,
+            }],
+        };
+        let mut s = AppState::default();
+        s.apply(Event::Grid {
+            body: body(),
+            blocks: vec![blk(1000)],
+        });
+        s.set_param_local(58, Some(0), 3, 5000, None);
+        assert_eq!(s.blocks[0].params[0].raw, 5000);
+        assert_eq!(s.reset_target(58, Some(0), 3), Some(1000));
+        s.apply(Event::Grid {
+            body: body(),
+            blocks: vec![blk(2000)],
+        });
+        assert_eq!(s.reset_target(58, Some(0), 3), Some(2000));
+        assert_eq!(s.reset_target(58, Some(0), 4), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Scene buttons (double-click renames), tempo, tap and the tuner overlay.
+//! Scene buttons (a rename button edits the name), tempo, tap and the tuner overlay.
 
 use super::state::AppState;
 use super::theme::ACCENT;
@@ -59,6 +59,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
         }
     });
     if t.tuner_on {
+        let mut close = false;
         egui::Window::new("Tuner")
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
@@ -77,7 +78,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
                     "tuner.hz",
                     st.tuner_hz.map_or("-- Hz".into(), |h| format!("{h:.1} Hz")),
                 );
+                close = ui.dev_button("transport.tuner_close", "Close").clicked();
             });
+        close |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if close {
+            t.tuner_on = false;
+            let _ = tx.send(Command::Tuner(false));
+        }
     }
 }
 
@@ -134,11 +141,13 @@ fn scene_button(
             selected: st.scene == i,
         },
     );
-    if r.double_clicked() {
-        t.editing = Some((i, name, false));
-    } else if r.clicked() {
+    if r.clicked() {
         st.scene = i;
         let _ = tx.send(Command::SetScene(i));
+    }
+    // Rename is its own gesture so renaming never switches the unit's scene.
+    if ui.dev_button(format!("scene.rename.{i}"), "ren").clicked() {
+        t.editing = Some((i, name, false));
     }
 }
 

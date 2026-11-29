@@ -75,6 +75,12 @@ impl eframe::App for AxeApp {
             self.state.apply(ev);
         }
         eguidev::frame_scope(&self.devmcp, ui, "root", |ui| {
+            // Bottom panel so an error can never be clipped by the scrolling block panel.
+            if let Some(e) = &self.state.last_error {
+                egui::Panel::bottom("status_bar").show(ui, |ui| {
+                    ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
+                });
+            }
             if topbar::show(ui, &mut self.state, &mut self.name_buf, &self.tx) {
                 self.state.connection = ConnState::Connecting;
             }
@@ -99,9 +105,6 @@ impl eframe::App for AxeApp {
                 &self.calibration,
                 &self.tx,
             );
-            if let Some(e) = &self.state.last_error {
-                ui.colored_label(theme::CORAL, e);
-            }
         });
     }
 }

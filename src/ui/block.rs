@@ -1,7 +1,7 @@
 //! Block panel for the selected effect: bypass, channel, type, then the param grid.
 
 use super::state::AppState;
-use super::theme::{ACCENT, AMBER};
+use super::theme::{ACCENT, AMBER, CORAL};
 use super::widgets::knob;
 use crate::calibration::Calibration;
 use crate::catalog::{Catalog, RangeRow};
@@ -55,11 +55,20 @@ pub fn show(
         return;
     };
 
+    let was_bypassed = bypassed;
     let (mut set_bypass, mut set_ch) = (None, None);
     ui.horizontal(|ui| {
         ui.heading(format!("{} {}", cat_name(cat, &db), db.instance));
         if ui
-            .dev_toggle_value("block.bypass", &mut bypassed, "Bypass")
+            .dev_toggle_value(
+                "block.bypass",
+                &mut bypassed,
+                egui::RichText::new("Bypass").color(if was_bypassed {
+                    CORAL
+                } else {
+                    ui.visuals().text_color()
+                }),
+            )
             .changed()
         {
             set_bypass = Some(bypassed);
@@ -78,12 +87,13 @@ pub fn show(
     type_combo(ui, &db, cat, cal, &mut edits);
     ui.separator();
     // Explicit rows: `horizontal_wrapped` does not wrap nested `add_enabled_ui` cells.
+    let ro: &AppState = st;
     let cols = ((ui.available_width() / (CELL_W + ui.spacing().item_spacing.x)) as usize).max(1);
     egui::ScrollArea::vertical().show(ui, |ui| {
         for row in db.params.chunks(cols) {
             ui.horizontal_top(|ui| {
                 for p in row {
-                    param_cell(ui, &db, p, cat, cal, &mut edits);
+                    param_cell(ui, &db, p, cat, cal, ro, &mut edits);
                 }
             });
         }
@@ -129,6 +139,30 @@ fn combo(ui: &mut egui::Ui, id: &str, sel: &mut usize, names: &[&str]) {
                 .show_index(ui, sel, names.len(), |i| names[i])
         },
     );
+}
+
+/// Catalog label, or for a bare param name strip the family prefix and title-case it
+/// (`DISTORT_XFLEAKAGE` becomes "Xfleakage").
+fn pretty_label(label: &str, name: &str, family: &str) -> String {
+    if !label.is_empty() && label != name {
+        return label.to_string();
+    }
+    let base = name.strip_prefix(&format!("{family}_")).unwrap_or(name);
+    base.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or(String::new(), |f| {
+                f.to_uppercase()
+                    .chain(c.flat_map(char::to_lowercase))
+                    .collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn param_label(p: &DecodedParam, family: &str) -> String {
+    pretty_label(&p.label, &p.name, family)
 }
 
 fn cat_name(cat: &Catalog, db: &DecodedBlock) -> String {
@@ -201,6 +235,7 @@ fn param_cell(
     p: &DecodedParam,
     cat: &Catalog,
     cal: &Calibration,
+    st: &AppState,
     edits: &mut Vec<Edit>,
 ) {
     if type_pid(db, cat) == Some(p.param_id) {
@@ -215,15 +250,20 @@ fn param_cell(
         .add_enabled_ui(en, |ui| {
             ui.allocate_ui(egui::vec2(CELL_W, 90.0), |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new(&p.label).size(11.0).color(if en {
-                        ACCENT
-                    } else {
-                        AMBER.linear_multiply(0.6)
-                    }));
+                    ui.label(
+                        egui::RichText::new(param_label(p, &db.family))
+                            .size(11.0)
+                            .color(if en {
+                                ACCENT
+                            } else {
+                                AMBER.linear_multiply(0.6)
+                            }),
+                    );
                     if r.kind.as_deref() == Some("enum") {
                         enum_cell(ui, &id, db, p, cat, r, edits);
                     } else {
-                        float_cell(ui, &id, p, r, en, edits);
+                        let reset = st.reset_target(db.effect_id, db.channel, p.param_id);
+                        float_cell(ui, &id, p, r, en, reset, edits);
                     }
                 });
             });
@@ -240,6 +280,7 @@ fn float_cell(
     p: &DecodedParam,
     r: &RangeRow,
     en: bool,
+    reset: Option<u16>,
     edits: &mut Vec<Edit>,
 ) {
     let Some(mut v) = p.value else { return };
@@ -247,7 +288,7 @@ fn float_cell(
     if r.display_max == r.display_min {
         return; // raw-only param: nothing to scale
     }
-    let resp = knob(ui, id, &mut v, r.display_min, r.display_max, unit, en);
+    let resp = knob(ui, id, &mut v, r, unit, en);
     if resp.changed() {
         edits.push(Edit::Param {
             pid: p.param_id,
@@ -256,9 +297,8 @@ fn float_cell(
         });
     } else if en
         && resp.double_clicked()
-        && let Some(d) = r.default_raw
+        && let Some(raw) = reset
     {
-        let raw = d.min(65534) as u16; // clamped to the wire range
         edits.push(Edit::Param {
             pid: p.param_id,
             raw,
@@ -297,5 +337,23 @@ fn enum_cell(
             raw: c.0,
             value: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pretty_label;
+
+    #[test]
+    fn label_fallback_strips_family_and_title_cases() {
+        assert_eq!(
+            pretty_label("DISTORT_XFLEAKAGE", "DISTORT_XFLEAKAGE", "DISTORT"),
+            "Xfleakage"
+        );
+        assert_eq!(
+            pretty_label("", "DISTORT_OFFSET_TWO", "DISTORT"),
+            "Offset Two"
+        );
+        assert_eq!(pretty_label("Gain", "DISTORT_GAIN", "DISTORT"), "Gain");
     }
 }
