@@ -8,7 +8,6 @@
 //! value) and fn 0x08 (firmware, the alive check after each block). Nothing is written.
 //! Departure from upstream: the first unanswered query aborts the walk (no retry, no liveness
 //! re-read), so a unit that may be freezing gets no further traffic.
-#![cfg_attr(not(test), allow(dead_code))] // wired into the connect flow by the cache task
 
 use super::link::{Link, LinkError, Request, request};
 use crate::catalog::Catalog;
