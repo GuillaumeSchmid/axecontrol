@@ -143,6 +143,10 @@ impl Axe3Driver {
         }
     }
 
+    pub fn set_calibration(&mut self, calibration: Calibration) {
+        self.calibration = calibration;
+    }
+
     /// True once if a state broadcast was received since the last call, even one a request
     /// dropped or collected.
     pub fn take_broadcast(&mut self) -> bool {

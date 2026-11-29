@@ -44,8 +44,9 @@ pub enum Command {
     SetTempo(u16),
     TapTempo,
     Tuner(bool),
-    #[allow(dead_code)] // used in Task 11
     Capture(bool),
+    /// Replace the writable-override set; applied now and after every reconnect.
+    SetCalibration(Calibration),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +148,7 @@ struct Worker {
     timing: Timing,
     drv: Option<Axe3Driver>,
     capture: bool,
+    calibration: Calibration,
     tuner: bool,
     /// When to re-read the preset (debounced broadcasts, explicit requests).
     refresh_at: Option<Instant>,
@@ -208,6 +210,7 @@ impl Worker {
             timing,
             drv: None,
             capture: false,
+            calibration: Calibration::default(),
             tuner: false,
             refresh_at: None,
             refresh_first: None,
@@ -336,7 +339,7 @@ impl Worker {
         self.drv = Some(Axe3Driver::new(
             link,
             catalog::axe3(),
-            Calibration::default(),
+            self.calibration.clone(),
         ));
         self.apply_tap();
         let Some((model, firmware)) = self.with(|d| d.identify()) else {
@@ -380,6 +383,13 @@ impl Worker {
             Command::Capture(on) => {
                 self.capture = on;
                 return self.apply_tap();
+            }
+            Command::SetCalibration(c) => {
+                if let Some(d) = self.drv.as_mut() {
+                    d.set_calibration(c.clone());
+                }
+                self.calibration = c;
+                return;
             }
             Command::Disconnect => {
                 if self.drv.take().is_some() {
@@ -440,7 +450,10 @@ impl Worker {
                     self.tuner = on;
                 }
             }
-            Command::Connect | Command::Disconnect | Command::Capture(_) => unreachable!(),
+            Command::Connect
+            | Command::Disconnect
+            | Command::Capture(_)
+            | Command::SetCalibration(_) => unreachable!(),
         }
     }
 
@@ -874,6 +887,30 @@ mod tests {
         wait(&rx, |e| matches!(e, Event::Error(_)).then_some(()));
         tx.send(Command::Refresh).unwrap();
         wait(&rx, is_grid);
+    }
+
+    #[test]
+    fn worker_set_calibration_unlocks_roster_param() {
+        let link = TestLink::new();
+        let (tx, rx) = start(&link, timing());
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        let frame = axe3::build_set_param(134, 3, 1);
+        tx.send(sp(134, 3, 1)).unwrap();
+        wait(&rx, |e| matches!(e, Event::Error(_)).then_some(()));
+        assert!(sent_among(&link, std::slice::from_ref(&frame)).is_empty());
+        let mut cal = Calibration::default();
+        cal.verified.insert(("VOCODER".into(), 3));
+        tx.send(Command::SetCalibration(cal.clone())).unwrap();
+        tx.send(sp(134, 3, 1)).unwrap();
+        wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
+        assert_eq!(sent_among(&link, std::slice::from_ref(&frame)).len(), 1);
+        // Survives a reconnect.
+        tx.send(Command::Connect).unwrap();
+        wait(&rx, is_grid);
+        tx.send(sp(134, 3, 1)).unwrap();
+        wait(&rx, |e| matches!(e, Event::ParamAck { .. }).then_some(()));
+        assert_eq!(sent_among(&link, &[frame]).len(), 2);
     }
 
     #[test]

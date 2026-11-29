@@ -205,7 +205,6 @@ pub fn build_set_param(eid: u16, pid: u16, value: u16) -> Vec<u8> {
     param_frame(SUB_ACTION_SET_TYPED, eid, pid, pack_f32(value as f32))
 }
 
-#[allow(dead_code)] // used in Task 11 (capture watch)
 /// `(eid, pid, value)` of a SET echo / GET reply (sub 09 00 or 52 00); the
 /// float at payload 6..11 is rounded and saturated to u16. For a discrete
 /// type selector the device's float is 0 (the name rides later in the frame).

@@ -1,4 +1,5 @@
 mod block;
+mod capture;
 mod grid;
 mod state;
 pub mod theme;
@@ -23,8 +24,9 @@ pub struct AxeApp {
     rx: Receiver<Event>,
     name_buf: String,
     transport: transport::TransportUi,
-    /// Task 11 loads this; empty means only verified families are writable.
+    /// Empty means only verified families are writable.
     calibration: Calibration,
+    capture: capture::CaptureUi,
 }
 
 /// `AXECONTROL_FAKE=<.syx>` runs against a fake unit; otherwise the first Fractal MIDI port.
@@ -49,6 +51,8 @@ impl AxeApp {
         let (tx, rx) = worker::spawn(make_link(), repaint);
         // Connecting only reads (identify, preset dump).
         let _ = tx.send(Command::Connect);
+        let calibration = Calibration::load();
+        let _ = tx.send(Command::SetCalibration(calibration.clone()));
         let state = AppState {
             connection: ConnState::Connecting,
             ..Default::default()
@@ -60,7 +64,8 @@ impl AxeApp {
             rx,
             name_buf: String::new(),
             transport: Default::default(),
-            calibration: Default::default(),
+            calibration,
+            capture: Default::default(),
         }
     }
 }
@@ -81,6 +86,14 @@ impl eframe::App for AxeApp {
                     ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
                 });
             }
+            capture::show(
+                ui,
+                &mut self.state,
+                &mut self.capture,
+                &mut self.calibration,
+                catalog::axe3(),
+                &self.tx,
+            );
             if topbar::show(ui, &mut self.state, &mut self.name_buf, &self.tx) {
                 self.state.connection = ConnState::Connecting;
             }
@@ -90,13 +103,16 @@ impl eframe::App for AxeApp {
             if let Some(eid) = grid::show(ui, &self.state) {
                 self.state.selected = Some(eid);
             }
-            ui.dev_label(
-                "status.selected",
-                match self.state.selected {
-                    Some(eid) => format!("selected eid {eid}"),
-                    None => "nothing selected".into(),
-                },
-            );
+            ui.horizontal(|ui| {
+                ui.dev_toggle_value("capture.toggle", &mut self.capture.open, "Capture");
+                ui.dev_label(
+                    "status.selected",
+                    match self.state.selected {
+                        Some(eid) => format!("selected eid {eid}"),
+                        None => "nothing selected".into(),
+                    },
+                );
+            });
             ui.separator();
             block::show(
                 ui,
