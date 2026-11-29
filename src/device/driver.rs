@@ -430,9 +430,16 @@ impl Axe3Driver {
                 Err(_) => break,
             }
         }
-        // The current preset's directory name must be the unit's patch name.
+        // A shifted list shows the patch name at a neighbour of the current slot. A name
+        // matching no slot is an unsaved rename in the edit buffer: accepted.
         let (n, patch) = self.preset_ref()?;
-        if names.get(usize::from(n)).is_some_and(|d| *d != patch) {
+        let n = usize::from(n);
+        if names.get(n).is_some_and(|d| *d != patch)
+            && [n.checked_sub(1), n.checked_add(1)]
+                .into_iter()
+                .flatten()
+                .any(|i| names.get(i) == Some(&patch))
+        {
             return Err(DriverError::InvalidArgument("preset names out of step"));
         }
         Ok(names)
@@ -895,6 +902,20 @@ mod tests {
                 Err(DriverError::InvalidArgument("preset names out of step"))
             ),
             "{r:?}"
+        );
+    }
+
+    #[test]
+    fn preset_names_accept_an_unsaved_rename() {
+        let q = axe3::build_query_preset_name;
+        let fake = FakeLink::scripted(vec![
+            (q(0), vec![name_reply("A")]),
+            (q(1), vec![name_reply("B")]),
+            patch_reply("Edited, not stored"),
+        ]);
+        assert_eq!(
+            driver(&fake).preset_names(2, &mut |_| {}).unwrap(),
+            ["A", "B"]
         );
     }
 
