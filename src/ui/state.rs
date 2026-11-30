@@ -162,6 +162,16 @@ impl AppState {
         self.last_read.get(&(eid, ch, pid)).copied()
     }
 
+    /// The bypass state a toggle of `eid` asks for in the current scene (a double-click on
+    /// the grid, or Space); `None` when the block is unknown or nothing may be written.
+    pub fn toggled_bypass(&self, eid: u16) -> Option<bool> {
+        let b = self.body.as_ref()?.blocks.iter();
+        let now = b
+            .filter(|b| b.effect_id == eid)
+            .find_map(|b| b.scene_bypass.get(usize::from(self.scene)).copied())?;
+        self.can_write().then_some(!now)
+    }
+
     pub fn set_bypass_local(&mut self, eid: u16, bypassed: bool) {
         if !self.is_connected() {
             return;
@@ -373,6 +383,26 @@ mod tests {
         s.apply(Event::Disconnected("gone".into()));
         assert!(!s.tuner_on);
         assert_eq!(s.tuner_hz, None);
+    }
+
+    #[test]
+    fn a_bypass_toggle_flips_the_current_scene_only_when_it_can_be_written() {
+        let mut s = connected();
+        s.body = Some(amp_body());
+        s.scene = 2;
+        assert_eq!(s.toggled_bypass(58), Some(true));
+        s.set_bypass_local(58, true);
+        assert_eq!(s.toggled_bypass(58), Some(false));
+        s.scene = 0; // the other scenes keep their own state
+        assert_eq!(s.toggled_bypass(58), Some(true));
+        assert_eq!(s.toggled_bypass(62), None); // not in the preset
+        s.walk = Some((1, 10));
+        assert_eq!(s.toggled_bypass(58), None); // nothing is written during a walk
+        let offline = AppState {
+            body: Some(amp_body()),
+            ..Default::default()
+        };
+        assert_eq!(offline.toggled_bypass(58), None);
     }
 
     #[test]

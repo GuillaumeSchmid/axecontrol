@@ -3,6 +3,7 @@ mod catalog;
 mod catalog_store;
 mod codec;
 mod device;
+mod layout;
 mod ui;
 
 fn main() -> eframe::Result {
@@ -13,7 +14,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "AxeControl",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 720.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]),
             ..Default::default()
         },
         Box::new(|cc| {

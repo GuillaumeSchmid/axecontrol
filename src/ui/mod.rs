@@ -100,6 +100,7 @@ impl eframe::App for AxeApp {
         while let Ok(ev) = self.rx.try_recv() {
             self.state.apply(ev);
         }
+        self.shortcuts(ui);
         let devmcp = self.devmcp.clone();
         eguidev::frame_scope(&devmcp, ui, "root", |ui| {
             // Bottom panel so an error can never be clipped by the scrolling block panel.
@@ -149,6 +150,96 @@ impl eframe::App for AxeApp {
 }
 
 impl AxeApp {
+    /// Bypass or engage `eid` in the current scene: a double-click on the grid, or Space.
+    fn toggle_bypass(&mut self, eid: u16) {
+        if let Some(bypassed) = self.state.toggled_bypass(eid) {
+            let _ = self.tx.send(Command::SetBypass { eid, bypassed });
+            self.state.set_bypass_local(eid, bypassed);
+        }
+    }
+
+    /// Axe-Edit's keyboard shortcuts for what this app can do: Space bypasses or engages the
+    /// selected block, Ctrl+1..8 selects a scene, Ctrl+T opens the tuner, P the preset
+    /// list, the arrows move the grid selection. Off while a text field has the keyboard.
+    fn shortcuts(&mut self, ui: &egui::Ui) {
+        use egui::Key;
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        const SCENES: [Key; 8] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+        ];
+        let (space, tuner, presets, scene, arrow) = ui.input(|i| {
+            // The event's own modifiers: held keys are not in `i.modifiers` when a script
+            // injects the key.
+            let hit = |key: Key, command: bool| {
+                i.events.iter().any(|e| match e {
+                    egui::Event::Key {
+                        key: k,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: m,
+                        ..
+                    } => {
+                        *k == key
+                            && if command {
+                                m.command_only()
+                            } else {
+                                m.is_none()
+                            }
+                    }
+                    _ => false,
+                })
+            };
+            let arrows = [
+                (Key::ArrowLeft, (-1, 0)),
+                (Key::ArrowRight, (1, 0)),
+                (Key::ArrowUp, (0, -1)),
+                (Key::ArrowDown, (0, 1)),
+            ];
+            (
+                hit(Key::Space, false),
+                hit(Key::T, true),
+                hit(Key::P, false),
+                SCENES.iter().position(|k| hit(*k, true)),
+                arrows.iter().find(|a| hit(a.0, false)).map(|a| a.1),
+            )
+        });
+        if let (true, Some(eid)) = (space, self.state.selected) {
+            self.toggle_bypass(eid);
+        }
+        if presets {
+            self.presets.open = !self.presets.open;
+        }
+        if let Some((dx, dy)) = arrow
+            && let Some(body) = &self.state.body
+            && let Some(eid) = grid::neighbour(&body.grid, self.state.selected, dx, dy)
+        {
+            self.state.selected = Some(eid);
+        }
+        if !self.state.can_write() {
+            return;
+        }
+        if let Some(i) = scene {
+            self.state.scene = i as u8; // 0..8
+            let _ = self.tx.send(Command::SetScene(self.state.scene));
+        }
+        if tuner {
+            self.state.tuner_on = !self.state.tuner_on;
+            let _ = self.tx.send(Command::Tuner(self.state.tuner_on));
+            if !self.state.tuner_on {
+                self.state.tuner_closed();
+            }
+        }
+    }
+
     fn central(&mut self, ui: &mut egui::Ui) {
         if topbar::show(
             ui,
@@ -167,8 +258,13 @@ impl AxeApp {
             .id_salt("grid_scroll")
             .show(ui, |ui| grid::show(ui, &self.state))
             .inner;
-        if let Some(eid) = picked {
-            self.state.selected = Some(eid);
+        match picked {
+            Some(grid::Pick::Select(eid)) => self.state.selected = Some(eid),
+            Some(grid::Pick::Bypass(eid)) => {
+                self.state.selected = Some(eid);
+                self.toggle_bypass(eid);
+            }
+            None => {}
         }
         ui.horizontal(|ui| {
             ui.dev_toggle_value("capture.toggle", &mut self.capture.open, "Capture");

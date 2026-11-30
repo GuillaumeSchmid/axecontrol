@@ -51,6 +51,43 @@ answers a non-zero status. On the owner's unit (fw 33.02) the directory returns 
 names, and indexes 512 and above answer status 0x05; prev/next wrap at the directory
 size once it is known. The fake unit serves a few captured names, `<EMPTY>` up to 511.
 
+## Block editor
+
+The block panel is laid out like Axe-Edit's editor. At the left: the block's name, its
+channels, bypass and effect type, then the list of its pages. Beside it, the selected page:
+its controls grouped under the editor's section titles, each knob under its value and over
+its label, and the page's mixer strip (Mix, Level, Balance, ...) at the right. The pages
+follow the block's type, so a spring reverb and a hall reverb list different pages.
+Parameters the editor puts on no page are on a last page, **Other**. A block the editor has no
+layout for shows all its parameters on one page.
+
+On the grid, a block carries the colour of its kind of effect (gain, cab, delay and reverb,
+modulation, dynamics, EQ and filter) and turns grey when bypassed.
+
+| To | Do |
+|---|---|
+| Select a block | Click it, or move the selection with the arrow keys |
+| Bypass or engage a block | Double-click it, or press Space for the selected block |
+| Select a scene | Ctrl+1 ... Ctrl+8 (Cmd on macOS) |
+| Open the tuner | Ctrl+T |
+| Open the preset list | P |
+| Turn a knob | Drag up or down; hold Shift for fine steps |
+| Set a knob to a number | Click the value above it, type, press Enter. A number outside the range is ignored |
+| Undo a knob | Double-click it: back to the value last read from the unit |
+| Step through effect types | `<` and `>` beside the type list |
+
+The shortcuts are off while a text field has the keyboard.
+
+The page tables are embedded (`assets/axe3/layouts.json`). They are converted from the layout
+XML found inside the Axe-Edit III executable (editor 1.15.04), with its firmware conditions
+resolved for one firmware, 33.02:
+
+```sh
+python3 tools/editor-layout/convert.py [firmware]   # reads assets/extracts/axe-edit/*.xml
+```
+
+On another firmware the same pages are used; a parameter the unit lacks is simply not shown.
+
 ## Build and run
 
 ```sh
