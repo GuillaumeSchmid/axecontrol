@@ -2,6 +2,7 @@
 //! Behaviour per the Task 8 brief and controller rulings (coalescing, broadcast refresh,
 //! polling, capture, Link error = device gone).
 
+pub use super::driver::GridEdit;
 use super::driver::{Axe3Driver, DriverError, PRESET_COUNT};
 use super::link::{Dir, Link, LinkError};
 use super::walk::{self, WalkError, WalkRecord, WalkTiming};
@@ -42,6 +43,8 @@ pub enum Command {
         ch: u8,
     },
     SetScene(u8),
+    /// Move, cable, place or remove a block; the preset is re-read afterwards.
+    GridEdit(GridEdit),
     SetSceneName(u8, String),
     SelectPreset(u16),
     SetPresetName(String),
@@ -774,6 +777,11 @@ impl Worker {
             }
             Command::SetScene(i) => {
                 self.with(|d| d.set_scene(i));
+            }
+            Command::GridEdit(e) => {
+                // Re-read even on failure: a stopped edit may have done its first steps.
+                self.with(|d| d.grid_edit(e));
+                self.request_refresh();
             }
             Command::SetSceneName(i, n) => {
                 self.with(|d| d.set_scene_name(i, &n));

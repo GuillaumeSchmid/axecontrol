@@ -609,6 +609,8 @@ fn block_writes_are_confirmed_by_a_reread() {
         },
         Command::SetType { eid: 66, value: 3 },
         Command::SetChannel { eid: 58, ch: 1 },
+        // The test link does not answer the select: the edit stops, the re-read still runs.
+        Command::GridEdit(GridEdit::Remove { cell: 14 }),
     ] {
         let link = TestLink::new();
         let (tx, rx) = connected(&link, timing());

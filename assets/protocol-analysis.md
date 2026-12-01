@@ -376,6 +376,40 @@ fn 0x77 header (13-byte frame), 16 fn 0x78 chunks (3,082-byte frames) and one fn
 
 The last three run in tight cycles (every 10 ms) while a block editor is open.
 
+### 4.20 Grid edits (fn 0x01 sub 0x30 – 0x38)
+
+From `grid.mon.pcap` (2026-12-01, 70 s, bus 5 device 2, pcapng: convert with
+`editcap -F pcap` before `decode.py`): Axe-Edit III on fw 33.02 while the owner moved a
+block, removed and restored a cable, placed a block, removed it and placed a shunt. A cell
+is numbered col x 6 + row, as in the layout blob (4.9) and the preset body. Every request
+gets one reply with the same sub-action, status 0 and no data. (Seen)
+
+| Sub | Request | Reply `c` | Effect on the layout blob |
+|---|---|---|---|
+| 0x30 select | `c` = cell | the same cell | none |
+| 0x36 move | `c` = 3 down, 2 up | effect id of the moved block | the block moves one row; the unit rewires its cables (next column's mask 0x4 became 0x8) |
+| 0x35 cable | `c` = 1 connect, 2 disconnect; data, 2 bytes = from cell, to cell | effect id in the selected cell | bit (from row) of the to-cell's input mask set or cleared |
+| 0x38 free id | `c` = block type id (descriptor byte 48) | an effect id of that type: 71 (Delay 2) for type 13, 1024 for type 6 (shunt) | none |
+| 0x32 insert | block = effect id, `c` = type id | effect id the cell held before (1027, a shunt; 0 when empty) | the selected cell holds the block. A shunt it replaced keeps its cables; an empty cell gets none |
+| 0x33 remove | `c` = cell | removed effect id | the cell and the cables out of it are cleared |
+
+Sequence the editor uses: select, then the action. A cable edit was also sent without a
+select before it (21.3 s). After placing a block in an empty cell the editor sent the two
+cables itself (61.1 s). After 0x38 named Delay 2 the editor placed Delay 3 (72): the
+user picked that instance in its menu. (Seen)
+
+Checked on the unit (2026-12-01, `examples/grid_check.rs`, preset 1): AxeControl's frames for
+move down and up, disconnect and connect, place Delay (0x38 offered 71, Delay 2), cable
+into it, remove it, place a shunt and remove it each gave the expected grid, and the edit
+buffer ended byte-identical to its start. For a shunt 0x38 offered 1026, the lowest id the
+preset did not use (1024, 1025 and 1028 were placed). A preset switch (sub 0x27) to the
+preset already loaded does not discard edit-buffer changes.
+
+Inferred: 0x36 `c` = 0 and 1 move left and right; not seen, so AxeControl does not send them.
+Not seen either: placing a block into a cell that holds another block, or 0x38 when no
+block of the type is free. AxeControl places only in empty or shunt cells and checks that
+the 0x38 reply belongs to the asked type.
+
 ## 5. Cache file format
 
 `effectDefinitions_10_33p2.cache`: the name carries the model byte (10) and the firmware

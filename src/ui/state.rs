@@ -35,6 +35,8 @@ pub struct AppState {
     pub stale: BTreeSet<u16>,
     /// Selected block's effect id.
     pub selected: Option<u16>,
+    /// Selected grid cell `(row, col)`, empty or not; the grid edit bar acts on it.
+    pub selected_cell: Option<(u8, u8)>,
     pub frames: VecDeque<(Dir, Instant, Vec<u8>)>,
     pub last_error: Option<String>,
     /// Raw per (eid, channel, pid) as last read from the device; only `Event::Grid` fills it.
@@ -62,6 +64,7 @@ impl Default for AppState {
             tuner_on: false,
             stale: BTreeSet::new(),
             selected: None,
+            selected_cell: None,
             frames: VecDeque::new(),
             last_error: None,
             last_read: BTreeMap::new(),
@@ -74,6 +77,28 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Select a grid cell and the block in it, if any.
+    pub fn select_cell(&mut self, row: u8, col: u8) {
+        self.selected_cell = Some((row, col));
+        self.selected = self.body.as_ref().and_then(|b| {
+            b.grid
+                .iter()
+                .find(|g| (g.row, g.col) == (row, col) && !g.is_shunt)
+                .map(|g| g.effect_id)
+        });
+    }
+
+    /// Select a block and the cell it sits in.
+    pub fn select_block(&mut self, eid: u16) {
+        self.selected = Some(eid);
+        self.selected_cell = self.body.as_ref().and_then(|b| {
+            b.grid
+                .iter()
+                .find(|g| g.effect_id == eid)
+                .map(|g| (g.row, g.col))
+        });
+    }
+
     /// Writes are only sent, and echoed locally, while connected.
     pub fn is_connected(&self) -> bool {
         matches!(self.connection, ConnState::Connected { .. })

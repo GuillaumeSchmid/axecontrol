@@ -234,7 +234,7 @@ impl AxeApp {
             && let Some(body) = &self.state.body
             && let Some(eid) = grid::neighbour(&body.grid, self.state.selected, dx, dy)
         {
-            self.state.selected = Some(eid);
+            self.state.select_block(eid);
         }
         if !self.state.can_write() {
             return;
@@ -271,13 +271,16 @@ impl AxeApp {
             .show(ui, |ui| grid::show(ui, &self.state))
             .inner;
         match picked {
-            Some(grid::Pick::Select(eid)) => self.state.selected = Some(eid),
+            Some(grid::Pick::Select(row, col)) => self.state.select_cell(row, col),
             Some(grid::Pick::Bypass(eid)) => {
-                self.state.selected = Some(eid);
+                self.state.select_block(eid);
                 self.toggle_bypass(eid);
             }
             None => {}
         }
+        ui.add_enabled_ui(self.state.walk.is_none(), |ui| {
+            grid::edit_bar(ui, &mut self.state, catalog::current(), &self.tx)
+        });
         ui.horizontal(|ui| {
             ui.toggle_value(&mut self.capture.open, "Capture")
                 .test_id("capture.toggle");

@@ -49,7 +49,7 @@ SUB = {
     0x26: "store preset",
     0x2A: "preset directory (name list)",
     0x2E: "grid / layout map",
-    0x30: "cell select", 0x32: "grid insert", 0x35: "routing",
+    0x30: "grid cell select", 0x32: "grid insert block", 0x33: "grid remove block", 0x35: "grid cable (c 1 connect, 2 disconnect)", 0x36: "grid move block (c 2 up, 3 down)", 0x38: "grid free effect id of type",
     0x37: "stream", 0x39: "unnamed upstream (23-byte reply)",
     0x4B: "global table",
     0x52: "continuous set",

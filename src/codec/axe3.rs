@@ -279,6 +279,138 @@ pub fn parse_get_param(bytes: &[u8]) -> Option<(u16, u16, u16)> {
         .then(|| (decode14(p[2], p[3]), decode14(p[4], p[5]), v.round() as u16))
 }
 
+// ---- grid edits ----
+// Not upstream: read from an Axe-Edit III session on fw 33.02 (assets/grid.mon.pcap,
+// protocol-analysis.md 4.20). Every request is answered by a fn 0x01 frame with the same sub.
+
+/// Select the cell `c` = col * 6 + row; the reply echoes it. The next move, insert or
+/// link acts on the selected cell, as on the unit's front panel.
+pub const SUB_GRID_SELECT: u8 = 0x30;
+/// Place effect `block` (type id in `c`) in the selected cell; replies the id it replaced.
+pub const SUB_GRID_INSERT: u8 = 0x32;
+/// Clear cell `c` and its cables; replies the removed effect id.
+pub const SUB_GRID_REMOVE: u8 = 0x33;
+/// Cable: `c` 1 = connect, 2 = disconnect; data = [from cell, to cell].
+pub const SUB_GRID_LINK: u8 = 0x35;
+/// Move the selected block one row: `c` 2 = up, 3 = down. The unit keeps its cables.
+pub const SUB_GRID_MOVE: u8 = 0x36;
+/// First free effect id of block type `c` (block descriptor byte 48).
+pub const SUB_GRID_FREE_ID: u8 = 0x38;
+
+pub const GRID_MOVE_UP: u32 = 2;
+pub const GRID_MOVE_DOWN: u32 = 3;
+pub const BLOCK_TYPE_SHUNT: u8 = 6;
+/// Shunt effect ids start here (descriptor replies 1024, 1025, 1027, 1028).
+pub const FIRST_SHUNT_ID: u16 = 1024;
+
+/// Block type id (descriptor byte 48) -> first effect id of that type. From the definitions
+/// cache sections (protocol-analysis.md 5.6); only types that sit on the grid. Types 7, 8,
+/// 10-13, 16, 25, 41, 46 and 50 were seen in descriptors, the others matched by typecodes.
+/// Inputs and outputs have one type per instance.
+pub const BLOCK_TYPES: &[(u8, u16)] = &[
+    (7, 46),   // Compressor
+    (8, 50),   // Graphic EQ
+    (9, 54),   // Parametric EQ
+    (10, 58),  // Amp
+    (11, 62),  // Cabinet
+    (12, 66),  // Reverb
+    (13, 70),  // Delay
+    (14, 74),  // Multitap Delay
+    (15, 178), // Plex Delay
+    (16, 78),  // Chorus
+    (17, 82),  // Flanger
+    (18, 86),  // Rotary
+    (19, 90),  // Phaser
+    (20, 94),  // Wah
+    (21, 98),  // Formant
+    (22, 106), // Tremolo
+    (23, 110), // Pitch
+    (24, 114), // Filter
+    (25, 118), // Drive
+    (26, 122), // Enhancer
+    (28, 126), // Mixer
+    (29, 182), // Send
+    (30, 186), // Return
+    (31, 130), // Synth
+    (32, 134), // Vocoder
+    (33, 138), // Megatap
+    (34, 142), // Crossover
+    (35, 146), // Gate
+    (36, 150), // Ring Mod
+    (37, 154), // Multiband Comp
+    (38, 158), // Ten-Tap
+    (39, 162), // Resonator
+    (40, 102), // Volume/Pan
+    (41, 37),  // Input 1 .. 5: types 41..45
+    (42, 38),
+    (43, 39),
+    (44, 40),
+    (45, 41),
+    (46, 42), // Output 1 .. 4: types 46..49
+    (47, 43),
+    (48, 44),
+    (49, 45),
+    (50, 166), // Looper
+    (51, 170), // Tone Match
+    (52, 174), // RTA
+    (54, 191), // Multiplexer
+    (55, 195), // IR Player
+];
+
+/// 32-bit `c` field: five septets, low first.
+fn c5(v: u32) -> [u8; 5] {
+    std::array::from_fn(|i| ((v >> (7 * i)) & 0x7f) as u8)
+}
+
+fn grid_frame(sub: u8, block: u16, c: u32, data: &[u8]) -> Vec<u8> {
+    let mut p = vec![sub, 0];
+    p.extend(e14(block));
+    p.extend([0, 0]);
+    p.extend(c5(c));
+    p.extend([0, 0]);
+    p.extend(e14(data.len() as u16));
+    p.extend(pack_septets_chunked(data));
+    frame(FN_PARAMETER_SETGET, &p)
+}
+
+pub fn build_grid_select(cell: u8) -> Vec<u8> {
+    grid_frame(SUB_GRID_SELECT, 0, cell.into(), &[])
+}
+
+pub fn build_grid_move(dir: u32) -> Vec<u8> {
+    grid_frame(SUB_GRID_MOVE, 0, dir, &[])
+}
+
+pub fn build_grid_link(from: u8, to: u8, connect: bool) -> Vec<u8> {
+    grid_frame(SUB_GRID_LINK, 0, if connect { 1 } else { 2 }, &[from, to])
+}
+
+pub fn build_grid_free_id(type_id: u8) -> Vec<u8> {
+    grid_frame(SUB_GRID_FREE_ID, 0, type_id.into(), &[])
+}
+
+pub fn build_grid_insert(eid: u16, type_id: u8) -> Vec<u8> {
+    grid_frame(SUB_GRID_INSERT, eid, type_id.into(), &[])
+}
+
+pub fn build_grid_remove(cell: u8) -> Vec<u8> {
+    grid_frame(SUB_GRID_REMOVE, 0, cell.into(), &[])
+}
+
+/// The `c` field of a status-0 reply to grid sub-action `sub`.
+pub fn parse_grid_reply(bytes: &[u8], sub: u8) -> Option<u32> {
+    let p = payload_of(bytes, FN_PARAMETER_SETGET)?;
+    if p.len() < 15 || p[..2] != [sub, 0] || p[11] != 0 {
+        return None;
+    }
+    Some(
+        p[6..11]
+            .iter()
+            .enumerate()
+            .fold(0, |a, (i, &s)| a | u32::from(s & 0x7f) << (7 * i)),
+    )
+}
+
 // ---- edit buffer / broadcast / errors ----
 
 /// fn 0x03 `[hi7, lo7, 0]` (big-endian septets; setParam.ts `buildRequestPresetDump`).
@@ -648,5 +780,68 @@ mod tests {
         let _ = build_set_tempo(u16::MAX);
         let _ = build_switch_preset(u16::MAX);
         let _ = build_set_scene_name(u8::MAX, "x");
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn grid_frames_match_axe_edit_capture() {
+        // assets/grid.mon.pcap, Axe-Edit III on fw 33.02.
+        let cases = [
+            (
+                build_grid_select(8),
+                "f000017410013000000000000800000000000000002cf7",
+            ),
+            (
+                build_grid_move(GRID_MOVE_DOWN),
+                "f0000174100136000000000003000000000000000021f7",
+            ),
+            (
+                build_grid_move(GRID_MOVE_UP),
+                "f0000174100136000000000002000000000000000020f7",
+            ),
+            (
+                build_grid_link(8, 14, false),
+                "f0000174100135000000000002000000000000020004034066f7",
+            ),
+            (
+                build_grid_link(14, 20, true),
+                "f0000174100135000000000001000000000000020007050020f7",
+            ),
+            (
+                build_grid_free_id(13),
+                "f000017410013800000000000d000000000000000021f7",
+            ),
+            (
+                build_grid_insert(72, 13),
+                "f000017410013200480000000d000000000000000063f7",
+            ),
+            (
+                build_grid_insert(1024, 6),
+                "f0000174100132000008000006000000000000000028f7",
+            ),
+            (
+                build_grid_remove(14),
+                "f000017410013300000000000e000000000000000029f7",
+            ),
+        ];
+        for (got, want) in cases {
+            assert_eq!(got, hex(want));
+        }
+    }
+
+    #[test]
+    fn grid_replies_parse_c() {
+        let free = hex("f0000174100138000000000000080000000000000024f7");
+        assert_eq!(parse_grid_reply(&free, SUB_GRID_FREE_ID), Some(1024));
+        let ins = hex("f0000174100132004800000003080000000000000065f7");
+        assert_eq!(parse_grid_reply(&ins, SUB_GRID_INSERT), Some(1027));
+        assert_eq!(parse_grid_reply(&ins, SUB_GRID_REMOVE), None);
+        assert_eq!(parse_grid_reply(&ins[..10], SUB_GRID_INSERT), None);
     }
 }

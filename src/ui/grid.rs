@@ -1,13 +1,17 @@
 //! Routing grid: 6 rows x 14 columns, cables from `from_rows` sources. As in Axe-Edit, a
-//! click selects a block and a double-click bypasses or engages it; engaged blocks carry
-//! their kind's colour, bypassed ones go grey.
+//! click selects a cell and a double-click bypasses or engages its block; engaged blocks
+//! carry their kind's colour, bypassed ones go grey. The edit bar below moves, cables,
+//! places and removes blocks.
 
 use super::state::AppState;
 use super::test_id::TestId;
 use super::theme::{ACCENT, AMBER, CORAL};
-use crate::catalog;
-use crate::codec::body::GridCell;
+use crate::catalog::{self, Catalog};
+use crate::codec::axe3;
+use crate::codec::body::{GridCell, PresetBody};
+use crate::device::worker::{Command, GridEdit};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use std::sync::mpsc::Sender;
 
 const ROWS: usize = 6;
 const COLS: usize = 14;
@@ -17,10 +21,11 @@ const CELL_BG: Color32 = Color32::from_rgb(0x1c, 0x21, 0x28);
 const CABLE: Color32 = Color32::from_rgb(0x7f, 0x95, 0xa8);
 const EDGE: Color32 = Color32::from_rgb(0x4a, 0x55, 0x64);
 
-/// What the user did to a block of the grid.
+/// What the user did to a cell of the grid.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pick {
-    Select(u16),
+    /// A cell, empty ones included: `(row, col)`.
+    Select(u8, u8),
     /// Bypass or engage it (and select it).
     Bypass(u16),
 }
@@ -64,7 +69,7 @@ pub fn neighbour(cells: &[GridCell], from: Option<u16>, dx: i8, dy: i8) -> Optio
         .map(|(_, eid)| eid)
 }
 
-/// Draw the grid; returns what the user did to a block.
+/// Draw the grid; returns what the user did to a cell.
 pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
     let Some(body) = &st.body else {
         ui.label("No preset loaded");
@@ -105,25 +110,141 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
     }
 
     let mut clicked = None;
-    for c in &body.grid {
-        let r = rect_of(usize::from(c.row), usize::from(c.col));
-        if c.is_shunt {
-            painter.line_segment([r.left_center(), r.right_center()], cable);
-        }
-        let id = format!("grid.cell.{}.{}", c.row, c.col);
+    for (row, col) in (0..ROWS as u8).flat_map(|r| (0..COLS as u8).map(move |c| (r, c))) {
+        let r = rect_of(usize::from(row), usize::from(col));
+        let cell = cell_at(body, row, col);
+        // Occupied cells keep `grid.cell.*`, which the UI tests count as blocks.
+        let id = match cell {
+            Some(_) => format!("grid.cell.{row}.{col}"),
+            None => format!("grid.empty.{row}.{col}"),
+        };
         let resp = ui
-            .interact(r, ui.scope_id().with((c.row, c.col)), Sense::click())
+            .interact(r, ui.scope_id().with((row, col)), Sense::click())
             .test_id(id);
-        if !c.is_shunt {
-            paint_block(&painter, r, c, st, resp.hovered());
-            if resp.double_clicked() {
-                clicked = Some(Pick::Bypass(c.effect_id));
-            } else if resp.clicked() {
-                clicked = Some(Pick::Select(c.effect_id));
+        let selected = st.selected_cell == Some((row, col));
+        match cell {
+            Some(c) if !c.is_shunt => paint_block(&painter, r, c, st, resp.hovered()),
+            _ => {
+                if cell.is_some() {
+                    painter.line_segment([r.left_center(), r.right_center()], cable);
+                }
+                if selected || resp.hovered() {
+                    let edge = if selected { ACCENT } else { EDGE };
+                    painter.rect_stroke(r, 6.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                }
             }
+        }
+        match cell {
+            Some(c) if !c.is_shunt && resp.double_clicked() => {
+                clicked = Some(Pick::Bypass(c.effect_id))
+            }
+            _ if resp.clicked() => clicked = Some(Pick::Select(row, col)),
+            _ => {}
         }
     }
     clicked
+}
+
+fn cell_at(body: &PresetBody, row: u8, col: u8) -> Option<&GridCell> {
+    body.grid.iter().find(|g| (g.row, g.col) == (row, col))
+}
+
+/// Block types the add menu offers: shunt first, then the catalog's name for each type.
+fn block_types(cat: &Catalog) -> Vec<(u8, String)> {
+    let mut out = vec![(axe3::BLOCK_TYPE_SHUNT, "Shunt".to_string())];
+    out.extend(axe3::BLOCK_TYPES.iter().filter_map(|&(t, first)| {
+        let (f, inst) = cat.family_for_effect(first)?;
+        // Inputs and outputs have one type per instance.
+        let name = if (41..=49).contains(&t) {
+            format!("{} {inst}", f.name)
+        } else {
+            f.name.clone()
+        };
+        Some((t, name))
+    }));
+    out
+}
+
+/// Edits for the selected cell. Nothing is changed locally: the worker re-reads the preset
+/// after each edit, since the unit rewires cables on its own.
+pub fn edit_bar(ui: &mut Ui, st: &mut AppState, cat: &Catalog, tx: &Sender<Command>) {
+    let (Some(body), Some((row, col))) = (&st.body, st.selected_cell) else {
+        return;
+    };
+    let cell = col * ROWS as u8 + row;
+    let here = cell_at(body, row, col);
+    let free = |r: u8| cell_at(body, r, col).is_none();
+    let mut edit = None;
+    ui.add_enabled_ui(st.is_connected(), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Row {} col {}", row + 1, col + 1));
+            if let Some(c) = here {
+                let up = row > 0 && free(row - 1);
+                if ui
+                    .add_enabled(up, egui::Button::new("Up"))
+                    .test_id("grid.edit.up")
+                    .clicked()
+                {
+                    edit = Some(GridEdit::Move { cell, down: false });
+                }
+                let down = usize::from(row) + 1 < ROWS && free(row + 1);
+                if ui
+                    .add_enabled(down, egui::Button::new("Down"))
+                    .test_id("grid.edit.down")
+                    .clicked()
+                {
+                    edit = Some(GridEdit::Move { cell, down: true });
+                }
+                if ui.button("Remove").test_id("grid.edit.remove").clicked() {
+                    edit = Some(GridEdit::Remove { cell });
+                }
+                if col > 0 {
+                    ui.separator();
+                    ui.label("Inputs:");
+                    for r in (0..ROWS as u8).filter(|&r| cell_at(body, r, col - 1).is_some()) {
+                        let mut on = c.from_rows.contains(&r);
+                        let id = format!("grid.edit.in.{r}");
+                        if ui
+                            .toggle_value(&mut on, format!("row {}", r + 1))
+                            .test_id(id)
+                            .clicked()
+                        {
+                            let from = (col - 1) * ROWS as u8 + r;
+                            edit = Some(GridEdit::Link {
+                                from,
+                                to: cell,
+                                connect: on,
+                            });
+                        }
+                    }
+                }
+            }
+            if here.is_none_or(|c| c.is_shunt) {
+                ui.separator();
+                let types = block_types(cat);
+                let mut pick = usize::MAX;
+                egui::ComboBox::from_id_salt("grid.edit.add")
+                    .selected_text("Add block")
+                    .show_index(ui, &mut pick, types.len(), |i| {
+                        types.get(i).map_or("", |t| t.1.as_str())
+                    })
+                    .test_id("grid.edit.add");
+                if let Some(&(type_id, _)) = types.get(pick) {
+                    edit = Some(GridEdit::Insert { cell, type_id });
+                }
+            }
+        });
+    });
+    let Some(e) = edit else { return };
+    let _ = tx.send(Command::GridEdit(e));
+    match e {
+        // Keep the moved block selected, so it can move again.
+        GridEdit::Move { down, .. } => {
+            st.selected_cell = Some((if down { row + 1 } else { row - 1 }, col))
+        }
+        GridEdit::Remove { .. } => st.selected = None,
+        _ => {}
+    }
 }
 
 fn paint_block(p: &egui::Painter, r: Rect, c: &GridCell, st: &AppState, hovered: bool) {
@@ -138,7 +259,7 @@ fn paint_block(p: &egui::Painter, r: Rect, c: &GridCell, st: &AppState, hovered:
     } else {
         CELL_BG
     };
-    let selected = st.selected == Some(c.effect_id);
+    let selected = st.selected_cell == Some((c.row, c.col));
     let edge = if selected {
         Stroke::new(2.0, ACCENT)
     } else if hovered {

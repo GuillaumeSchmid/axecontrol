@@ -57,6 +57,8 @@ pub enum DriverError {
     WrongDevice(u8),
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
+    #[error("grid edit stopped: {0}")]
+    GridRefused(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, DriverError>;
@@ -112,6 +114,24 @@ fn check(ok: bool, what: &'static str) -> Result<()> {
     } else {
         Err(DriverError::InvalidArgument(what))
     }
+}
+
+const GRID_ROWS: u8 = 6;
+const GRID_CELLS: u8 = 6 * 14;
+
+/// One grid edit on the edit buffer, sent only for a user action. A cell is col * 6 + row,
+/// the order of the preset body and of the unit's layout blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridEdit {
+    /// Move the block in `cell` one row up or down; the unit keeps its cables.
+    Move { cell: u8, down: bool },
+    /// Cable into `to` from `from`, a cell of the previous column.
+    Link { from: u8, to: u8, connect: bool },
+    /// Place the unit's first free block of `type_id` (`axe3::BLOCK_TYPES`, or
+    /// `BLOCK_TYPE_SHUNT`) in `cell`.
+    Insert { cell: u8, type_id: u8 },
+    /// Clear `cell` and its cables.
+    Remove { cell: u8 },
 }
 
 /// Sees every TX and RX frame (capture).
@@ -465,6 +485,113 @@ impl Axe3Driver {
 
     pub fn tap_tempo(&mut self) -> Result<()> {
         self.send(&axe3::build_tempo_tap())
+    }
+
+    fn grid_ask(&mut self, frame: &[u8], sub: u8, what: &'static str) -> Result<u32> {
+        self.query(frame, QUERY_TIMEOUT, what, |f| {
+            axe3::parse_grid_reply(f, sub)
+        })
+    }
+
+    /// Does effect `eid` belong to block type `type_id`?
+    fn is_of_type(&self, eid: u16, type_id: u8) -> bool {
+        if type_id == axe3::BLOCK_TYPE_SHUNT {
+            return eid >= axe3::FIRST_SHUNT_ID;
+        }
+        let family = |e| self.cat.family_for_effect(e).map(|(f, _)| f.family.clone());
+        axe3::BLOCK_TYPES
+            .iter()
+            .find(|&&(t, _)| t == type_id)
+            .is_some_and(|&(_, first)| {
+                eid >= first && family(eid).is_some_and(|f| Some(f) == family(first))
+            })
+    }
+
+    /// Axe-Edit III's sequence (assets/grid.mon.pcap): select the cell, wait for the echo,
+    /// then the action. Each step waits for its reply and the first missing or wrong reply
+    /// stops the edit. A cable carries both cells, so it is sent without a select.
+    pub fn grid_edit(&mut self, e: GridEdit) -> Result<()> {
+        let cell = match e {
+            GridEdit::Move { cell, .. }
+            | GridEdit::Insert { cell, .. }
+            | GridEdit::Remove { cell } => cell,
+            GridEdit::Link { to, .. } => to,
+        };
+        check(cell < GRID_CELLS, "cell out of range 0..84")?;
+        match e {
+            GridEdit::Move { down, .. } => {
+                let row = cell % GRID_ROWS;
+                check(
+                    if down { row + 1 < GRID_ROWS } else { row > 0 },
+                    "move off the grid",
+                )?
+            }
+            GridEdit::Link { from, to, .. } => check(
+                to >= GRID_ROWS && from / GRID_ROWS + 1 == to / GRID_ROWS,
+                "a cable joins neighbouring columns",
+            )?,
+            GridEdit::Insert { type_id, .. } => check(
+                type_id == axe3::BLOCK_TYPE_SHUNT
+                    || axe3::BLOCK_TYPES.iter().any(|&(t, _)| t == type_id),
+                "unknown block type",
+            )?,
+            GridEdit::Remove { .. } => {}
+        }
+        if let GridEdit::Link { from, to, connect } = e {
+            self.grid_ask(
+                &axe3::build_grid_link(from, to, connect),
+                axe3::SUB_GRID_LINK,
+                "cable edit",
+            )?;
+            return Ok(());
+        }
+        let sel = self.grid_ask(
+            &axe3::build_grid_select(cell),
+            axe3::SUB_GRID_SELECT,
+            "cell select",
+        )?;
+        if sel != u32::from(cell) {
+            return Err(DriverError::GridRefused("the unit selected another cell"));
+        }
+        match e {
+            GridEdit::Move { down, .. } => {
+                let dir = if down {
+                    axe3::GRID_MOVE_DOWN
+                } else {
+                    axe3::GRID_MOVE_UP
+                };
+                self.grid_ask(
+                    &axe3::build_grid_move(dir),
+                    axe3::SUB_GRID_MOVE,
+                    "block move",
+                )?;
+            }
+            GridEdit::Remove { .. } => {
+                self.grid_ask(
+                    &axe3::build_grid_remove(cell),
+                    axe3::SUB_GRID_REMOVE,
+                    "block remove",
+                )?;
+            }
+            GridEdit::Insert { type_id, .. } => {
+                let free = self.grid_ask(
+                    &axe3::build_grid_free_id(type_id),
+                    axe3::SUB_GRID_FREE_ID,
+                    "free block query",
+                )?;
+                let eid = u16::try_from(free)
+                    .ok()
+                    .filter(|&id| self.is_of_type(id, type_id))
+                    .ok_or(DriverError::GridRefused("no free block of that type"))?;
+                self.grid_ask(
+                    &axe3::build_grid_insert(eid, type_id),
+                    axe3::SUB_GRID_INSERT,
+                    "block insert",
+                )?;
+            }
+            GridEdit::Link { .. } => unreachable!("sent above"),
+        }
+        Ok(())
     }
 
     pub fn tuner_on(&mut self, on: bool) -> Result<()> {
@@ -1001,5 +1128,144 @@ mod tests {
         assert_eq!(preset::preset_name(&d), "Petrucci Rig");
         let amp = body.blocks.iter().find(|b| b.effect_id == 58).unwrap();
         assert_eq!(amp.type_name.as_deref(), Some("USA MK IIC+ Deep Bright"));
+    }
+
+    /// A unit's reply to a grid sub-action: no data, `c` = its answer.
+    fn grid_reply(sub: u8, block: u16, c: u16) -> Vec<u8> {
+        let [b0, b1] = [(block & 0x7f) as u8, (block >> 7) as u8];
+        let p = [
+            sub,
+            0,
+            b0,
+            b1,
+            0,
+            0,
+            (c & 0x7f) as u8,
+            (c >> 7) as u8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        sysex::build(axe3::MODEL, axe3::FN_PARAMETER_SETGET, &p)
+    }
+
+    #[test]
+    fn grid_move_selects_then_moves() {
+        let fake = FakeLink::scripted(vec![
+            (axe3::build_grid_select(8), vec![grid_reply(0x30, 0, 8)]),
+            (
+                axe3::build_grid_move(axe3::GRID_MOVE_DOWN),
+                vec![grid_reply(0x36, 0, 46)],
+            ),
+        ]);
+        driver(&fake)
+            .grid_edit(GridEdit::Move {
+                cell: 8,
+                down: true,
+            })
+            .unwrap();
+        assert_eq!(fake.sent().len(), 2);
+    }
+
+    #[test]
+    fn grid_insert_places_the_offered_block() {
+        let fake = FakeLink::scripted(vec![
+            (axe3::build_grid_select(14), vec![grid_reply(0x30, 0, 14)]),
+            (axe3::build_grid_free_id(13), vec![grid_reply(0x38, 0, 71)]),
+            (
+                axe3::build_grid_insert(71, 13),
+                vec![grid_reply(0x32, 71, 1027)],
+            ),
+        ]);
+        driver(&fake)
+            .grid_edit(GridEdit::Insert {
+                cell: 14,
+                type_id: 13,
+            })
+            .unwrap();
+        assert_eq!(fake.sent().last(), Some(&axe3::build_grid_insert(71, 13)));
+    }
+
+    #[test]
+    fn grid_insert_refuses_a_block_of_another_type() {
+        // Delay asked, Amp 1 offered: nothing is placed.
+        let fake = FakeLink::scripted(vec![
+            (axe3::build_grid_select(14), vec![grid_reply(0x30, 0, 14)]),
+            (axe3::build_grid_free_id(13), vec![grid_reply(0x38, 0, 58)]),
+        ]);
+        let r = driver(&fake).grid_edit(GridEdit::Insert {
+            cell: 14,
+            type_id: 13,
+        });
+        assert!(matches!(r, Err(DriverError::GridRefused(_))));
+        assert_eq!(fake.sent().len(), 2);
+    }
+
+    #[test]
+    fn grid_edit_stops_when_select_is_not_echoed() {
+        let fake = FakeLink::scripted(vec![(
+            axe3::build_grid_select(14),
+            vec![grid_reply(0x30, 0, 15)],
+        )]);
+        let r = driver(&fake).grid_edit(GridEdit::Remove { cell: 14 });
+        assert!(matches!(r, Err(DriverError::GridRefused(_))));
+        assert_eq!(fake.sent().len(), 1);
+    }
+
+    #[test]
+    fn grid_link_needs_no_select() {
+        let fake = FakeLink::scripted(vec![(
+            axe3::build_grid_link(8, 14, true),
+            vec![grid_reply(0x35, 0, 46)],
+        )]);
+        driver(&fake)
+            .grid_edit(GridEdit::Link {
+                from: 8,
+                to: 14,
+                connect: true,
+            })
+            .unwrap();
+        assert_eq!(fake.sent(), vec![axe3::build_grid_link(8, 14, true)]);
+    }
+
+    #[test]
+    fn grid_edit_checks_geometry_before_sending() {
+        let fake = FakeLink::scripted(vec![]);
+        let mut d = driver(&fake);
+        for e in [
+            GridEdit::Move {
+                cell: 5,
+                down: true,
+            },
+            GridEdit::Move {
+                cell: 6,
+                down: false,
+            },
+            GridEdit::Link {
+                from: 2,
+                to: 14,
+                connect: true,
+            },
+            GridEdit::Link {
+                from: 0,
+                to: 1,
+                connect: true,
+            },
+            GridEdit::Remove { cell: 84 },
+            GridEdit::Insert {
+                cell: 14,
+                type_id: 99,
+            },
+        ] {
+            assert!(
+                matches!(d.grid_edit(e), Err(DriverError::InvalidArgument(_))),
+                "{e:?}"
+            );
+        }
+        assert!(fake.sent().is_empty());
     }
 }

@@ -145,6 +145,26 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String, scene: &mut u
             let index = p.get(5..7).map_or(0, |c| sysex::decode14(c[0], c[1]));
             vec![directory_reply(index, name)]
         }
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [sub @ 0x30..=0x38, 0, p @ ..])
+            if p.len() >= 13 =>
+        {
+            // Grid edits: answered like the unit (select echoes its cell, a free-id query names
+            // the type's first block), but the dump does not change.
+            let mut r = vec![*sub, 0];
+            r.extend(&p[..9]);
+            r.extend([0; 4]);
+            if *sub == axe3::SUB_GRID_FREE_ID {
+                let first = match p[4] {
+                    axe3::BLOCK_TYPE_SHUNT => axe3::FIRST_SHUNT_ID,
+                    t => axe3::BLOCK_TYPES
+                        .iter()
+                        .find(|b| b.0 == t)
+                        .map_or(0, |b| b.1),
+                };
+                r[6..11].copy_from_slice(&[(first & 0x7f) as u8, (first >> 7) as u8, 0, 0, 0]);
+            }
+            reply(axe3::FN_PARAMETER_SETGET, &r)
+        }
         (axe3::MODEL, axe3::FN_PARAMETER_SETGET, p) => {
             if let Some(n) = axe3::parse_set_preset_name(p) {
                 *name = n; // a rename sticks; the dump keeps the old name

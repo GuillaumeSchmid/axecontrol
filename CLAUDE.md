@@ -12,6 +12,7 @@ crate. It talks SysEx to the unit over USB MIDI.
 cargo run                                   # connects to the first Fractal MIDI port
 AXECONTROL_FAKE=tests/fixtures/axe3/gift-of-tone.syx cargo run   # fake unit, no hardware
 cargo run --example probe [out.syx]         # read-only hardware check
+cargo run --example grid_check              # grid edits on the loaded preset; writes the edit buffer, undoes itself
 cargo test                                  # all tests, UI tests included (headless)
 cargo test ui::app_tests                    # UI tests only: the app against the fake unit
 cargo test walk_aborts_on_timeout           # one test by name

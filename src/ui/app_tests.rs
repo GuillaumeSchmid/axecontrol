@@ -105,6 +105,28 @@ fn grid_shows_the_presets_blocks() {
     );
 }
 
+/// The edit bar follows the selected cell: a block gets move, remove and cable controls,
+/// an empty cell the add menu.
+#[test]
+fn grid_edit_bar_follows_the_selected_cell() {
+    let mut h = loaded();
+    get(&h, AMP).click();
+    wait(&mut h, "the block's edit bar", |h| {
+        find(h, "grid.edit.remove").is_some()
+    });
+    assert!(find(&h, "grid.edit.up").is_some());
+    assert!(find(&h, "grid.edit.in.1").is_some());
+    assert!(find(&h, "grid.edit.add").is_none(), "add menu on a block");
+    get(&h, "grid.empty.4.5").click();
+    wait(&mut h, "the add menu", |h| {
+        find(h, "grid.edit.add").is_some()
+    });
+    assert!(
+        find(&h, "grid.edit.remove").is_none(),
+        "remove on an empty cell"
+    );
+}
+
 /// The amp's panel: one tab per editor page, a page's worth of params, another tab shows
 /// other params.
 #[test]

@@ -31,6 +31,11 @@ Upstream's verified device is the FM3; upstream Axe-Fx III support is beta.
   `~/.config/axecontrol/axe3-calibration.json`). An unparsable file is moved to
   `axe3-calibration.json.bad`, replacing any earlier one (only the most recent
   unreadable file is kept).
+- **Grid editing tested on the owner's unit (fw 33.02, 2026-12-01).** Move a block up
+  or down, cable and uncable, place a block or shunt, remove: `cargo run --example
+  grid_check` did each on preset 1 and checked the grid after each; the edit buffer ended
+  byte-identical to its start. Edits change the edit buffer only and are followed by a
+  preset re-read. Re-selecting the loaded preset does not discard edit-buffer changes.
 - **The capture watch list sees the app's own writes** (the unit answers each
   param SET). Calibrating from knobs turned on the unit itself is untested.
 - **Firmware:** upstream's parameter catalog is from 32.6. The app applies an overlay
