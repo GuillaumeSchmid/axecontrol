@@ -1,13 +1,13 @@
 //! SysEx capture side panel: record, filter, save, and mark watched params verified.
 
 use super::state::AppState;
+use super::test_id::TestId;
 use super::theme::ACCENT;
 use crate::calibration::Calibration;
 use crate::catalog::Catalog;
 use crate::codec::axe3::parse_get_param;
 use crate::device::link::Dir;
 use crate::device::worker::Command;
-use eguidev::DevUiExt;
 use std::collections::BTreeSet;
 use std::sync::mpsc::Sender;
 
@@ -75,7 +75,8 @@ pub fn show(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .dev_toggle_value("capture.record", &mut c.recording, "Record")
+                    .toggle_value(&mut c.recording, "Record")
+                    .test_id("capture.record")
                     .changed()
                 {
                     let _ = tx.send(Command::Capture(c.recording));
@@ -89,7 +90,8 @@ pub fn show(
                 for f in fns {
                     let mut on = !c.hidden.contains(&f);
                     if ui
-                        .dev_checkbox(format!("capture.fn.{f:02x}"), &mut on, format!("{f:02X}"))
+                        .checkbox(&mut on, format!("{f:02X}"))
+                        .test_id(format!("capture.fn.{f:02x}"))
                         .changed()
                     {
                         if on {
@@ -104,8 +106,10 @@ pub fn show(
                 .filter(|&i| fn_byte(&st.frames[i].2).is_none_or(|f| !c.hidden.contains(&f)))
                 .collect();
             ui.horizontal(|ui| {
-                ui.dev_text_edit("capture.path", &mut c.path);
-                if ui.dev_button("capture.save", "Save .syx").clicked() {
+                ui.text_edit_singleline(&mut c.path)
+                    .on_hover_text("File the capture is saved to")
+                    .test_id("capture.path");
+                if ui.button("Save .syx").test_id("capture.save").clicked() {
                     let all: Vec<u8> = shown
                         .iter()
                         .flat_map(|&i| st.frames[i].2.iter().copied())
@@ -117,7 +121,7 @@ pub fn show(
                 }
             });
             if !c.status.is_empty() {
-                ui.dev_label("capture.status", &c.status);
+                ui.label(&c.status).test_id("capture.status");
             }
             ui.separator();
             let t0 = st.frames.front().map(|f| f.1);
@@ -144,11 +148,11 @@ pub fn show(
                             if b.len() > HEX_BYTES {
                                 hex += &format!(" +{}", b.len() - HEX_BYTES);
                             }
-                            ui.dev_label(
-                                format!("capture.row.{row}"),
+                            ui.label(
                                 egui::RichText::new(format!("{secs:8.3} {dir} {f} {hex}"))
                                     .monospace(),
-                            );
+                            )
+                            .test_id(format!("capture.row.{row}"));
                         }
                     },
                 );
@@ -177,7 +181,8 @@ fn watch(
                 ui.colored_label(ACCENT, "writable");
             } else if ui
                 .add_enabled_ui(st.walk.is_none(), |ui| {
-                    ui.dev_button(format!("capture.verify.{eid}.{pid}"), "Mark verified")
+                    ui.button("Mark verified")
+                        .test_id(format!("capture.verify.{eid}.{pid}"))
                 })
                 .inner
                 .clicked()

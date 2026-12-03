@@ -1,8 +1,8 @@
 //! Preset browser side panel: the unit's stored preset names, searchable; a click switches.
 
 use super::state::AppState;
+use super::test_id::TestId;
 use crate::device::worker::Command;
-use eguidev::DevUiExt;
 use std::sync::mpsc::Sender;
 
 #[derive(Default)]
@@ -46,10 +46,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
         .default_size(260.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.dev_text_edit("presets.search", &mut p.search);
+                ui.text_edit_singleline(&mut p.search)
+                    .on_hover_text("Filter presets by name")
+                    .test_id("presets.search");
                 let idle = st.is_connected() && st.names_loading.is_none();
                 if ui
-                    .add_enabled_ui(idle, |ui| ui.dev_button("presets.refresh", "Refresh"))
+                    .add_enabled_ui(idle, |ui| ui.button("Refresh").test_id("presets.refresh"))
                     .inner
                     .clicked()
                 {
@@ -57,11 +59,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
                 }
             });
             if let Some(n) = st.names_loading {
-                ui.dev_label("presets.loading", format!("Loading names… {n}"));
+                ui.label(format!("Loading names… {n}"))
+                    .test_id("presets.loading");
             }
             let Some(names) = st.preset_names.as_ref().filter(|n| has_names(Some(n))) else {
                 if st.names_loading.is_none() {
-                    ui.dev_label("presets.empty", "No preset names loaded");
+                    ui.label("No preset names loaded").test_id("presets.empty");
                 }
                 return;
             };
@@ -89,12 +92,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
                         }
                         let mut cur = current;
                         let r = ui.add_enabled_ui(writable, |ui| {
-                            ui.dev_selectable_value(
-                                format!("presets.row.{n}"),
-                                &mut cur,
-                                Some(n),
-                                text,
-                            )
+                            ui.selectable_value(&mut cur, Some(n), text)
+                                .test_id(format!("presets.row.{n}"))
                         });
                         if r.inner.clicked() {
                             clicked = Some(n);

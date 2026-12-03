@@ -92,17 +92,10 @@ On another firmware the same pages are used; a parameter the unit lacks is simpl
 
 ```sh
 cargo run                         # connects to the first Fractal MIDI port
-cargo run --features devtools     # adds the eguidev automation surface
 AXECONTROL_FAKE=tests/fixtures/axe3/gift-of-tone.syx cargo run   # no hardware
 cargo run --example probe [out.syx]  # read-only hardware check; default out: target/probe-capture.syx
-cargo test
-cargo clippy --all-targets --features devtools -- -D warnings
-```
-
-Smoke suite (fake unit, needs an X11 session or Xwayland):
-
-```sh
-edev --config .edev-smoke.toml smoke
+cargo test                        # includes the UI tests (egui_kittest, fake unit, headless)
+cargo clippy --all-targets -- -D warnings
 ```
 
 ## Connecting

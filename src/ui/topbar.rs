@@ -1,10 +1,10 @@
 //! Top bar: connection, firmware / catalog badge, preset number, name, prev/next.
 
 use super::state::{AppState, ConnState};
+use super::test_id::TestId;
 use super::theme::AMBER;
 use crate::catalog;
 use crate::device::worker::Command;
-use eguidev::DevUiExt;
 use std::sync::mpsc::Sender;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,41 +83,43 @@ pub fn show(
             ConnState::Connecting => ("Connect", "Connecting...".to_string()),
             ConnState::Disconnected(why) => ("Connect", format!("Disconnected: {why}")),
         };
-        if ui.dev_button("topbar.connect", label).clicked() {
+        if ui.button(label).test_id("topbar.connect").clicked() {
             connect = true;
             let _ = tx.send(Command::Connect);
         }
-        ui.dev_label("status.connection", status);
+        ui.label(status).test_id("status.connection");
         if let ConnState::Connected { port, firmware, .. } = &st.connection {
-            ui.dev_label("topbar.port", port.as_str());
+            ui.label(port.as_str()).test_id("topbar.port");
             let fw = format!("{}.{:02}", firmware.0, firmware.1);
-            ui.dev_label("topbar.firmware", format!("fw {fw}"));
+            ui.label(format!("fw {fw}")).test_id("topbar.firmware");
             let base = &catalog::current().firmware_baseline;
             if shows_catalog_badge(*firmware, base) {
-                ui.dev_label(
-                    "topbar.catalog_badge",
-                    egui::RichText::new(format!("catalog {base}")).color(AMBER),
-                );
+                ui.label(egui::RichText::new(format!("catalog {base}")).color(AMBER))
+                    .test_id("topbar.catalog_badge");
             }
         }
         ui.separator();
-        ui.dev_toggle_value("topbar.presets", presets_open, "Presets");
+        ui.toggle_value(presets_open, "Presets")
+            .test_id("topbar.presets");
         if let Some((n, name)) = &st.preset {
             // Disabled while disconnected or walking (`AppState::can_write`).
             ui.add_enabled_ui(writable, |ui| {
                 let mut select = None;
-                if ui.dev_button("topbar.preset_prev", "<").clicked() {
+                if ui.button("<").test_id("topbar.preset_prev").clicked() {
                     select = Some(prev_preset(*n, count));
                 }
-                ui.dev_label("topbar.preset_number", format!("{n:03}"));
-                if ui.dev_button("topbar.preset_next", ">").clicked() {
+                ui.label(format!("{n:03}")).test_id("topbar.preset_number");
+                if ui.button(">").test_id("topbar.preset_next").clicked() {
                     select = Some(next_preset(*n, count));
                 }
                 if let Some(p) = select {
                     let _ = tx.send(Command::SelectPreset(p));
                     switched = true;
                 }
-                let r = ui.dev_text_edit("topbar.preset_name", name_buf);
+                let r = ui
+                    .text_edit_singleline(name_buf)
+                    .on_hover_text("Preset name: Enter renames the preset, Escape cancels")
+                    .test_id("topbar.preset_name");
                 // Never per keystroke: Enter or focus loss commits, Escape cancels.
                 let (enter, escape) = ui.input(|i| {
                     (

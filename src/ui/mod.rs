@@ -1,8 +1,11 @@
+#[cfg(test)]
+mod app_tests;
 mod block;
 mod capture;
 mod grid;
 mod presets;
 mod state;
+mod test_id;
 pub mod theme;
 mod topbar;
 mod transport;
@@ -13,14 +16,13 @@ use crate::catalog;
 use crate::device::fake::FakeLink;
 use crate::device::link::{Link, LinkError, MidirLink};
 use crate::device::worker::{self, Command, Event, MakeLink};
-use eguidev::{DevMcp, DevUiExt};
 use state::{AppState, ConnState};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
+use test_id::TestId;
 
 pub struct AxeApp {
-    devmcp: DevMcp,
     state: AppState,
     tx: Sender<Command>,
     rx: Receiver<Event>,
@@ -46,28 +48,35 @@ fn make_link() -> MakeLink {
 }
 
 impl AxeApp {
-    pub fn new(devmcp: DevMcp, ctx: &egui::Context) -> Self {
-        let repaint = {
-            let ctx = ctx.clone();
-            Arc::new(move || ctx.request_repaint())
-        };
+    pub fn new(ctx: &egui::Context) -> Self {
         // Fake mode never walks: FakeLink answers no definition queries (it does serve names).
         let store = if std::env::var_os("AXECONTROL_FAKE").is_some() {
             worker::Store::Off
         } else {
             worker::Store::Default
         };
-        let (tx, rx) = worker::spawn(make_link(), repaint, store);
-        // Connecting only reads (identify, preset dump).
+        Self::with_link(ctx, make_link(), store, Calibration::load())
+    }
+
+    /// Starts the worker on `link` and connects (which only reads: identify, preset dump).
+    fn with_link(
+        ctx: &egui::Context,
+        link: MakeLink,
+        store: worker::Store,
+        calibration: Calibration,
+    ) -> Self {
+        let repaint = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let (tx, rx) = worker::spawn(link, repaint, store);
         let _ = tx.send(Command::Connect);
-        let calibration = Calibration::load();
         let _ = tx.send(Command::SetCalibration(calibration.clone()));
         let state = AppState {
             connection: ConnState::Connecting,
             ..Default::default()
         };
         Self {
-            devmcp,
             state,
             tx,
             rx,
@@ -101,33 +110,36 @@ impl eframe::App for AxeApp {
             self.state.apply(ev);
         }
         self.shortcuts(ui);
-        let devmcp = self.devmcp.clone();
-        eguidev::frame_scope(&devmcp, ui, "root", |ui| {
+        {
             // Bottom panel so an error can never be clipped by the scrolling block panel.
             let blocked = self.state.walk_blocked_notice();
             if self.state.last_error.is_some() || blocked.is_some() {
                 egui::Panel::bottom("status_bar").show(ui, |ui| {
                     if let Some(text) = blocked {
                         ui.horizontal(|ui| {
-                            ui.dev_label(
-                                "walk.blocked",
-                                egui::RichText::new(text).color(theme::AMBER),
-                            );
-                            if ui.dev_button("walk.retry", "Read definitions").clicked() {
+                            ui.label(egui::RichText::new(text).color(theme::AMBER))
+                                .test_id("walk.blocked");
+                            if ui
+                                .button("Read definitions")
+                                .test_id("walk.retry")
+                                .clicked()
+                            {
                                 let _ = self.tx.send(Command::ReadDefinitions);
                             }
                         });
                     }
                     if let Some(e) = &self.state.last_error {
-                        ui.dev_label("status.error", egui::RichText::new(e).color(theme::CORAL));
+                        ui.label(egui::RichText::new(e).color(theme::CORAL))
+                            .test_id("status.error");
                     }
                 });
             }
             if let Some(text) = self.state.walk_banner() {
                 egui::Panel::top("walk_banner").show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.dev_label("walk.banner", egui::RichText::new(text).color(theme::AMBER));
-                        if ui.dev_button("walk.cancel", "Cancel").clicked() {
+                        ui.label(egui::RichText::new(text).color(theme::AMBER))
+                            .test_id("walk.banner");
+                        if ui.button("Cancel").test_id("walk.cancel").clicked() {
                             let _ = self.tx.send(Command::CancelWalk);
                         }
                     });
@@ -145,7 +157,7 @@ impl eframe::App for AxeApp {
             );
             presets::show(ui, &mut self.state, &mut self.presets, &self.tx);
             egui::CentralPanel::default().show(ui, |ui| self.central(ui));
-        });
+        }
     }
 }
 
@@ -267,14 +279,13 @@ impl AxeApp {
             None => {}
         }
         ui.horizontal(|ui| {
-            ui.dev_toggle_value("capture.toggle", &mut self.capture.open, "Capture");
-            ui.dev_label(
-                "status.selected",
-                match self.state.selected {
-                    Some(eid) => format!("selected eid {eid}"),
-                    None => "nothing selected".into(),
-                },
-            );
+            ui.toggle_value(&mut self.capture.open, "Capture")
+                .test_id("capture.toggle");
+            ui.label(match self.state.selected {
+                Some(eid) => format!("selected eid {eid}"),
+                None => "nothing selected".into(),
+            })
+            .test_id("status.selected");
         });
         ui.separator();
         // Read-only while the walk runs: edits would only queue behind it.

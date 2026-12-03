@@ -10,18 +10,14 @@ crate. It talks SysEx to the unit over USB MIDI.
 
 ```sh
 cargo run                                   # connects to the first Fractal MIDI port
-cargo run --features devtools               # adds the eguidev automation surface
 AXECONTROL_FAKE=tests/fixtures/axe3/gift-of-tone.syx cargo run   # fake unit, no hardware
 cargo run --example probe [out.syx]         # read-only hardware check
-cargo test                                  # all tests
+cargo test                                  # all tests, UI tests included (headless)
+cargo test ui::app_tests                    # UI tests only: the app against the fake unit
 cargo test walk_aborts_on_timeout           # one test by name
 cargo test device::worker                   # one module
-cargo clippy --all-targets --features devtools -- -D warnings
-edev --config .edev-smoke.toml smoke        # smoketest/*.luau against the fake unit; needs X11 or Xwayland
+cargo clippy --all-targets -- -D warnings
 ```
-
-`.edev.toml` starts the app against real hardware for the eguidev MCP; `.edev-smoke.toml`
-starts it against the fake unit.
 
 Upstream sources are not committed. `tools/fetch-upstream.sh` clones the pinned tags into
 `upstream/` (gitignored). The README has the commands that regenerate the embedded catalog
@@ -128,11 +124,16 @@ params under `$XDG_CONFIG_HOME/axecontrol/`. Fake mode uses `Store::Off`: no cac
 - Module doc comments name the upstream file and version each module was ported from.
   Constants taken from upstream cite their source. Keep this when porting more.
 - A comment starting `ponytail:` marks a deliberate shortcut and says when to upgrade it.
-- Interactive widgets use the eguidev `dev_*` helpers with stable string ids
-  (`"presets.row.0"`, `"walk.cancel"`). The Luau smoke scripts address widgets by these ids,
-  so renaming one breaks `smoketest/`.
+- Interactive widgets carry stable string ids, set with `.test_id("presets.row.0")`
+  (`ui/test_id.rs`, the AccessKit `author_id`). The UI tests find widgets by these ids, so
+  renaming one breaks `ui/app_tests.rs`.
+- The UI tests (`ui/app_tests.rs`, egui_kittest) run the whole app headless against the
+  fake unit and step frames until the worker's state shows up. egui_kittest also fails a
+  test on a widget without an accessible name: give a text field or drag value a tooltip
+  (`on_hover_text`), which egui uses as its name.
 - Tests live in a `#[cfg(test)]` module at the end of each file, except
-  `device/worker_tests.rs` and `device/walk_tests.rs`, which are attached with `#[path]`.
+  `device/worker_tests.rs`, `device/walk_tests.rs` (attached with `#[path]`) and
+  `ui/app_tests.rs`.
   Worker tests shrink `Timing` and use `Store::Dir` with a temp directory.
 - Fixtures in `tests/fixtures/axe3/` are captures from real hardware or upstream goldens.
   The `probe` example writes to `target/` by default so it cannot overwrite them.

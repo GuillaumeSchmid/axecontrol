@@ -29,8 +29,12 @@ enum Mode {
     /// `(request, replies)`, each consumed by the first send equal to its request.
     #[cfg(test)]
     Script(Vec<(Vec<u8>, Vec<Vec<u8>>)>),
-    /// Edit-buffer dump frames plus the name read from it.
-    Preset { dump: Vec<Vec<u8>>, name: String },
+    /// Edit-buffer dump frames, the name read from it and the current scene.
+    Preset {
+        dump: Vec<Vec<u8>>,
+        name: String,
+        scene: u8,
+    },
 }
 
 struct Inner {
@@ -59,7 +63,7 @@ impl FakeLink {
 
     /// A unit holding the preset in `path` (a 0x77/0x78/0x79 dump): firmware 33.1,
     /// scene 0, tempo 120, preset 0 named as in the dump. Writes are accepted
-    /// silently, as the device does.
+    /// silently, as the device does; a preset rename and a scene switch stick.
     pub fn from_preset_file(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
         let d = preset::parse_preset_dump(&bytes, axe3::MODEL)
@@ -67,6 +71,7 @@ impl FakeLink {
         Ok(Self::new(Mode::Preset {
             dump: split_frames(&bytes),
             name: preset::preset_name(&d),
+            scene: 0,
         }))
     }
 
@@ -118,7 +123,7 @@ fn directory_reply(index: u16, name: &str) -> Vec<u8> {
     sysex::build(axe3::MODEL, axe3::FN_PARAMETER_SETGET, &p)
 }
 
-fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String) -> Vec<Vec<u8>> {
+fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String, scene: &mut u8) -> Vec<Vec<u8>> {
     let Some(f) = sysex::parse(frame) else {
         return vec![];
     };
@@ -147,7 +152,11 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String) -> Vec<Vec<u8
             vec![]
         }
         (axe3::MODEL, axe3::FN_SET_GET_SCENE, [axe3::QUERY_SENTINEL, ..]) => {
-            reply(axe3::FN_SET_GET_SCENE, &[0])
+            reply(axe3::FN_SET_GET_SCENE, &[*scene])
+        }
+        (axe3::MODEL, axe3::FN_SET_GET_SCENE, [s, ..]) => {
+            *scene = s & 7;
+            vec![]
         }
         (axe3::MODEL, axe3::FN_SET_GET_TEMPO, [axe3::QUERY_SENTINEL, ..]) => {
             reply(axe3::FN_SET_GET_TEMPO, &[120, 0])
@@ -167,7 +176,7 @@ impl Link for FakeLink {
                 Some(i) => s.remove(i).1,
                 None => vec![],
             },
-            Mode::Preset { dump, name } => preset_reply(frame, dump, name),
+            Mode::Preset { dump, name, scene } => preset_reply(frame, dump, name, scene),
         };
         g.pending.extend(replies);
         Ok(())
@@ -193,6 +202,16 @@ mod tests {
         fake.send(&axe3::build_query_patch_name()).unwrap();
         let reply = fake.recv(Duration::ZERO).unwrap().unwrap();
         assert_eq!(axe3::parse_patch_name(&reply), Some((0, "X".into())));
+    }
+
+    #[test]
+    fn scene_switch_sticks_in_scene_query() {
+        let mut fake = FakeLink::from_preset_file("tests/fixtures/axe3/gift-of-tone.syx").unwrap();
+        fake.send(&axe3::build_set_scene(3)).unwrap();
+        assert_eq!(fake.recv(Duration::ZERO).unwrap(), None); // a write has no reply
+        fake.send(&axe3::build_get_scene()).unwrap();
+        let reply = fake.recv(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(axe3::parse_scene(&reply), Some(3));
     }
 
     #[test]

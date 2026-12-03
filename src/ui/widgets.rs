@@ -1,5 +1,6 @@
 //! Custom-painted widgets.
 
+use super::test_id::TestId;
 use super::theme::ACCENT;
 use crate::catalog::RangeRow;
 use crate::codec::block_params::{display_to_raw, raw_to_display};
@@ -59,15 +60,15 @@ fn value_field(
     unit: &str,
     enabled: bool,
 ) -> Option<f64> {
-    let key = egui::Id::new((id, "typed"));
+    let key = egui::Id::unique((id, "typed"));
     let font = egui::FontId::monospace(11.0);
     let shown = fmt(value, row.display_max - row.display_min);
     let mut typed = None;
-    eguidev::id(ui, format!("{id}.value"), |ui| {
+    let field = 'field: {
         if let Some(mut buf) = ui.data(|d| d.get_temp::<String>(key)) {
             let edit = egui::TextEdit::singleline(&mut buf)
                 .font(font)
-                .horizontal_align(egui::Align::Center);
+                .align(egui::Align2::CENTER_CENTER);
             let r = ui.add_sized(FIELD, edit);
             if r.lost_focus() {
                 ui.data_mut(|d| d.remove_temp::<String>(key));
@@ -78,7 +79,7 @@ fn value_field(
                 r.request_focus(); // the click that opened the field went to the readout
                 ui.data_mut(|d| d.insert_temp(key, buf));
             }
-            return r;
+            break 'field r;
         }
         let sense = if enabled {
             Sense::click()
@@ -101,7 +102,8 @@ fn value_field(
             ui.data_mut(|d| d.insert_temp(key, shown));
         }
         r
-    });
+    };
+    field.test_id(format!("{id}.value"));
     typed
 }
 
@@ -117,7 +119,7 @@ pub fn knob(
     enabled: bool,
 ) -> egui::Response {
     let typed = value_field(ui, id, *value, row, unit, enabled);
-    let mut resp = eguidev::id(ui, id, |ui| {
+    let mut resp = {
         let sense = if enabled {
             Sense::click_and_drag()
         } else {
@@ -171,7 +173,8 @@ pub fn knob(
             Stroke::new(2.0, Color32::from_gray(230)),
         );
         r
-    });
+    }
+    .test_id(id);
     if !enabled {
         resp = resp.on_hover_text(crate::ui::block::UNVERIFIED);
     }

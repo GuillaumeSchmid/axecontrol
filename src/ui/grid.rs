@@ -3,6 +3,7 @@
 //! their kind's colour, bypassed ones go grey.
 
 use super::state::AppState;
+use super::test_id::TestId;
 use super::theme::{ACCENT, AMBER, CORAL};
 use crate::catalog;
 use crate::codec::body::GridCell;
@@ -110,9 +111,9 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
             painter.line_segment([r.left_center(), r.right_center()], cable);
         }
         let id = format!("grid.cell.{}.{}", c.row, c.col);
-        let resp = eguidev::id(ui, id, |ui| {
-            ui.interact(r, ui.id().with((c.row, c.col)), Sense::click())
-        });
+        let resp = ui
+            .interact(r, ui.scope_id().with((c.row, c.col)), Sense::click())
+            .test_id(id);
         if !c.is_shunt {
             paint_block(&painter, r, c, st, resp.hovered());
             if resp.double_clicked() {

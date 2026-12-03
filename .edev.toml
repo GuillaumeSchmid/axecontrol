@@ -1,2 +1,0 @@
-[app]
-command = ["cargo", "run", "--features", "devtools"]

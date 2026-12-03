@@ -2,6 +2,7 @@
 //! editor's pages (`crate::layout`), one tab per page.
 
 use super::state::AppState;
+use super::test_id::TestId;
 use super::theme::{ACCENT, AMBER, CORAL};
 use super::widgets::{KNOB_H, knob};
 use crate::calibration::Calibration;
@@ -11,7 +12,6 @@ use crate::codec::block_params::{
 };
 use crate::device::worker::Command;
 use crate::layout::{self, Control, Page};
-use eguidev::{ButtonOptions, DevUiExt};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::mpsc::Sender;
@@ -136,7 +136,11 @@ pub fn show(
                         for (i, c) in CHANNELS.iter().enumerate() {
                             let mut on = ch_now == Some(*c);
                             let id = format!("block.channel.{c}");
-                            if ui.dev_toggle_value(id, &mut on, c.to_string()).clicked() {
+                            if ui
+                                .toggle_value(&mut on, c.to_string())
+                                .test_id(id)
+                                .clicked()
+                            {
                                 set_ch = Some(i as u8);
                             }
                         }
@@ -148,7 +152,8 @@ pub fn show(
                             text
                         };
                         if ui
-                            .dev_toggle_value("block.bypass", &mut bypassed, text)
+                            .toggle_value(&mut bypassed, text)
+                            .test_id("block.bypass")
                             .changed()
                         {
                             set_bypass = Some(bypassed);
@@ -158,7 +163,8 @@ pub fn show(
                         type_combo(ui, &db, cat, cal, &mut edits)
                     });
                     if let Some(n) = &note {
-                        ui.dev_label("block.read_only", egui::RichText::new(n).color(AMBER));
+                        ui.label(egui::RichText::new(n).color(AMBER))
+                            .test_id("block.read_only");
                     }
                 });
             });
@@ -324,7 +330,7 @@ fn caption(text: &str) -> egui::RichText {
 /// block by name, so it survives a type change that reshuffles the pages. `other`: the last
 /// entry is the catch-all, drawn dimmer.
 fn page_list(ui: &mut egui::Ui, eid: u16, names: &[&str], other: bool) -> usize {
-    let key = egui::Id::new(("block.tab", eid));
+    let key = egui::Id::unique(("block.tab", eid));
     let wanted = ui.data(|d| d.get_temp::<String>(key));
     let mut sel = pick(names, wanted.as_deref());
     ui.vertical(|ui| {
@@ -341,7 +347,9 @@ fn page_list(ui: &mut egui::Ui, eid: u16, names: &[&str], other: bool) -> usize 
                     } else {
                         text
                     };
-                    let r = ui.dev_selectable_value(format!("block.tab.{i}"), &mut sel, i, text);
+                    let r = ui
+                        .selectable_value(&mut sel, i, text)
+                        .test_id(format!("block.tab.{i}"));
                     if sel == i {
                         let x = r.rect.left() + 1.0;
                         ui.painter()
@@ -465,23 +473,14 @@ fn read_only_note(db: &DecodedBlock, active: Option<u8>, stale: bool) -> Option<
     }
 }
 
-/// `dev_combo_box` derives the egui id from its label; params share the empty label, so
-/// key the box on the stable dev id instead.
+/// Params share the empty label, so key the box on the stable test id, not its label.
 fn combo(ui: &mut egui::Ui, id: &str, width: f32, sel: &mut usize, names: &[&str]) {
-    eguidev::id_with_meta(
-        ui,
-        id,
-        eguidev::WidgetRole::ComboBox,
-        None,
-        Some(eguidev::WidgetValue::Int(*sel as i64)),
-        |ui| {
-            egui::ComboBox::from_id_salt(id)
-                .width(width)
-                .truncate()
-                .selected_text(names.get(*sel).copied().unwrap_or(""))
-                .show_index(ui, sel, names.len(), |i| names[i])
-        },
-    );
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .truncate()
+        .selected_text(names.get(*sel).copied().unwrap_or(""))
+        .show_index(ui, sel, names.len(), |i| names[i])
+        .test_id(id);
 }
 
 /// Catalog label, or for a bare param name strip the family prefix and title-case it
@@ -562,11 +561,11 @@ fn type_combo(
             ui.label(caption("EFFECT TYPE"));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.dev_button("block.type.prev", "<").clicked() {
+                if ui.button("<").test_id("block.type.prev").clicked() {
                     sel = step(sel, names.len(), false);
                 }
                 combo(ui, "block.type", IDENTITY_W - 62.0, &mut sel, &names);
-                if ui.dev_button("block.type.next", ">").clicked() {
+                if ui.button(">").test_id("block.type.next").clicked() {
                     sel = step(sel, names.len(), true);
                 }
             });
@@ -675,8 +674,8 @@ fn enum_cell(
     let before = sel;
     if ch.len() == 2 {
         // A switch: shows its current state, lit while on the second one.
-        let on = ButtonOptions { selected: sel == 1 };
-        if ui.dev_button_with(id, ch[sel].1.as_str(), on).clicked() {
+        let on = egui::Button::new(ch[sel].1.as_str()).selected(sel == 1);
+        if ui.add(on).test_id(id).clicked() {
             sel = 1 - sel;
         }
     } else {

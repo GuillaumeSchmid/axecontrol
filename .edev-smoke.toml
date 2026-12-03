@@ -1,5 +1,0 @@
-[app]
-command = ["env", "AXECONTROL_FAKE=tests/fixtures/axe3/gift-of-tone.syx", "cargo", "run", "--features", "devtools"]
-
-[smoke]
-suite_dir = "smoketest"

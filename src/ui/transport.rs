@@ -2,10 +2,10 @@
 //! tap and the tuner overlay.
 
 use super::state::AppState;
+use super::test_id::TestId;
 use super::theme::ACCENT;
 use super::topbar::{NameEdit, name_field_outcome};
 use crate::device::worker::Command;
-use eguidev::{ButtonOptions, DevUiExt};
 use std::sync::mpsc::Sender;
 
 #[derive(Default)]
@@ -42,13 +42,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
         ui.horizontal_wrapped(|ui| {
             ui.label("Scenes:");
             for i in 0..8u8 {
-                let r = ui.dev_button_with(
-                    format!("scene.{i}"),
-                    (i + 1).to_string(),
-                    ButtonOptions {
-                        selected: st.scene == i,
-                    },
-                );
+                let r = ui
+                    .add(egui::Button::new((i + 1).to_string()).selected(st.scene == i))
+                    .test_id(format!("scene.{i}"));
                 if r.clicked() {
                     st.scene = i;
                     let _ = tx.send(Command::SetScene(i));
@@ -58,18 +54,21 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
             ui.separator();
             let mut tempo = i32::from(st.tempo.clamp(24, 250));
             if ui
-                .dev_drag_value_i32_range("transport.tempo", &mut tempo, 24..=250)
+                .add(egui::DragValue::new(&mut tempo).range(24..=250))
+                .on_hover_text("Tempo (BPM)")
+                .test_id("transport.tempo")
                 .changed()
             {
                 st.tempo = tempo as u16; // 24..=250 by the range above
                 let _ = tx.send(Command::SetTempo(st.tempo));
             }
             ui.label("BPM");
-            if ui.dev_button("transport.tap", "Tap").clicked() {
+            if ui.button("Tap").test_id("transport.tap").clicked() {
                 let _ = tx.send(Command::TapTempo);
             }
             if ui
-                .dev_toggle_value("transport.tuner", &mut st.tuner_on, "Tuner")
+                .toggle_value(&mut st.tuner_on, "Tuner")
+                .test_id("transport.tuner")
                 .changed()
             {
                 let _ = tx.send(Command::Tuner(st.tuner_on));
@@ -88,16 +87,16 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
             .show(ui.ctx(), |ui| {
                 let hz = st.tuner_hz.filter(|h| *h > 0.0); // 0: no signal
                 let (note, cents) = hz.and_then(note_cents).unwrap_or(("--".into(), 0.0));
-                ui.dev_label(
-                    "tuner.note",
-                    egui::RichText::new(note).size(48.0).color(ACCENT),
-                );
-                ui.dev_label("tuner.cents", format!("{cents:+.0} cents"));
-                ui.dev_label(
-                    "tuner.hz",
-                    hz.map_or("-- Hz".into(), |h| format!("{h:.1} Hz")),
-                );
-                close = ui.dev_button("transport.tuner_close", "Close").clicked();
+                ui.label(egui::RichText::new(note).size(48.0).color(ACCENT))
+                    .test_id("tuner.note");
+                ui.label(format!("{cents:+.0} cents"))
+                    .test_id("tuner.cents");
+                ui.label(hz.map_or("-- Hz".into(), |h| format!("{h:.1} Hz")))
+                    .test_id("tuner.hz");
+                close = ui
+                    .button("Close")
+                    .test_id("transport.tuner_close")
+                    .clicked();
             });
         // Escape also cancels a focused rename; do not let it close the tuner too.
         close |=
@@ -125,7 +124,10 @@ fn scene_name_field(
     t: &mut TransportUi,
     tx: &Sender<Command>,
 ) {
-    let r = ui.dev_text_edit("scene.name", &mut t.name_buf);
+    let r = ui
+        .text_edit_singleline(&mut t.name_buf)
+        .on_hover_text("Scene name: Enter renames the scene, Escape cancels")
+        .test_id("scene.name");
     let (enter, escape) = ui.input(|i| {
         (
             i.key_pressed(egui::Key::Enter),
