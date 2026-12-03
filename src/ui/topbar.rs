@@ -29,9 +29,9 @@ pub(super) fn name_edit_outcome(
         .map(|_| NameEdit::Commit)
 }
 
-/// The raw per-frame inputs of the preset-name field to its outcome; Enter and Escape
+/// The raw per-frame inputs of a name field (preset or scene) to its outcome; Enter and Escape
 /// only count while the field has (or just lost) focus.
-fn name_field_outcome(
+pub(super) fn name_field_outcome(
     lost_focus: bool,
     has_focus: bool,
     escape: bool,

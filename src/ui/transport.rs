@@ -1,16 +1,19 @@
-//! Scene buttons (a rename button edits the name), tempo, tap and the tuner overlay.
+//! Scene selector (eight numbered buttons and the current scene's name field), tempo,
+//! tap and the tuner overlay.
 
 use super::state::AppState;
 use super::theme::ACCENT;
-use super::topbar::{NameEdit, name_edit_outcome};
+use super::topbar::{NameEdit, name_field_outcome};
 use crate::device::worker::Command;
 use eguidev::{ButtonOptions, DevUiExt};
 use std::sync::mpsc::Sender;
 
 #[derive(Default)]
 pub struct TransportUi {
-    /// Scene being renamed and its edit buffer.
-    editing: Option<(u8, String, bool)>,
+    /// Edit buffer of the scene-name field and the scene it was loaded from. The scene is
+    /// kept so that clicking another scene button while editing commits to the edited one.
+    name_buf: String,
+    name_scene: u8,
 }
 
 /// Nearest note name and cents offset (A4 = 440 Hz).
@@ -37,9 +40,21 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
     // disabled while disconnected or walking (`AppState::can_write`).
     ui.add_enabled_ui(st.can_write(), |ui| {
         ui.horizontal_wrapped(|ui| {
+            ui.label("Scenes:");
             for i in 0..8u8 {
-                scene_button(ui, st, t, i, tx);
+                let r = ui.dev_button_with(
+                    format!("scene.{i}"),
+                    (i + 1).to_string(),
+                    ButtonOptions {
+                        selected: st.scene == i,
+                    },
+                );
+                if r.clicked() {
+                    st.scene = i;
+                    let _ = tx.send(Command::SetScene(i));
+                }
             }
+            scene_name_field(ui, st, t, tx);
             ui.separator();
             let mut tempo = i32::from(st.tempo.clamp(24, 250));
             if ui
@@ -94,66 +109,56 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, t: &mut TransportUi, tx: &Send
     }
 }
 
-fn scene_button(
+fn scene_name(st: &AppState, i: u8) -> String {
+    st.body
+        .as_ref()
+        .and_then(|b| b.scene_names.get(usize::from(i)))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The current scene's name. Never per keystroke: Enter or focus loss commits, Escape
+/// cancels. While unfocused the field follows the current scene.
+fn scene_name_field(
     ui: &mut egui::Ui,
     st: &mut AppState,
     t: &mut TransportUi,
-    i: u8,
     tx: &Sender<Command>,
 ) {
-    let id = format!("scene.{i}");
-    let name = st
-        .body
-        .as_ref()
-        .and_then(|b| b.scene_names.get(usize::from(i)))
-        .filter(|n| !n.is_empty())
-        .cloned()
-        .unwrap_or_else(|| format!("Scene {}", i + 1));
-    if let Some((_, buf, asked)) = t.editing.as_mut().filter(|(e, ..)| *e == i) {
-        let r = ui.dev_text_edit(id, buf);
-        if !*asked {
-            r.request_focus(); // once, so clicking elsewhere can still commit
-            *asked = true;
-        }
-        let (enter, escape) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::Enter),
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        let changed = *buf != name;
-        match name_edit_outcome(r.lost_focus(), enter, escape, changed) {
-            Some(NameEdit::Commit) => {
-                let _ = tx.send(Command::SetSceneName(i, buf.clone()));
-                if let Some(n) = st
-                    .body
-                    .as_mut()
-                    .and_then(|b| b.scene_names.get_mut(usize::from(i)))
-                {
-                    n.clone_from(buf);
-                }
-                t.editing = None;
-            }
-            Some(NameEdit::Cancel) => t.editing = None,
-            None if r.lost_focus() => t.editing = None,
-            None => {}
-        }
-        return;
-    }
-    let r = ui.dev_button_with(
-        id,
+    let r = ui.dev_text_edit("scene.name", &mut t.name_buf);
+    let (enter, escape) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    let i = t.name_scene;
+    let name = scene_name(st, i);
+    match name_field_outcome(
+        r.lost_focus(),
+        r.has_focus(),
+        escape,
+        enter,
+        &t.name_buf,
         &name,
-        ButtonOptions {
-            selected: st.scene == i,
-        },
-    );
-    if r.clicked() {
-        st.scene = i;
-        let _ = tx.send(Command::SetScene(i));
+    ) {
+        Some(NameEdit::Commit) => {
+            let _ = tx.send(Command::SetSceneName(i, t.name_buf.clone()));
+            // Optimistic: the worker does not re-read the preset after a rename.
+            if let Some(n) = st
+                .body
+                .as_mut()
+                .and_then(|b| b.scene_names.get_mut(usize::from(i)))
+            {
+                n.clone_from(&t.name_buf);
+            }
+        }
+        Some(NameEdit::Cancel) => t.name_buf = name,
+        None => {}
     }
-    // Rename is its own gesture so renaming never switches the unit's scene.
-    if ui.dev_button(format!("scene.rename.{i}"), "ren").clicked() {
-        t.editing = Some((i, name, false));
+    if !r.has_focus() {
+        t.name_scene = st.scene;
+        t.name_buf = scene_name(st, st.scene);
     }
 }
 
