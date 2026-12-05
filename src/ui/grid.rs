@@ -11,7 +11,7 @@
 
 use super::state::AppState;
 use super::test_id::TestId;
-use super::theme::{ACCENT, AMBER, CORAL};
+use super::theme::{ACCENT, AMBER};
 use crate::catalog::{self, Catalog};
 use crate::codec::axe3;
 use crate::codec::body::{GridCell, PresetBody};
@@ -29,6 +29,7 @@ const EDGE: Color32 = Color32::from_rgb(0x4a, 0x55, 0x64);
 /// Cables and plugs a click would remove.
 const UNPLUG: Color32 = Color32::from_rgb(0xe5, 0x3e, 0x3e);
 const PLUG_R: f32 = 4.0;
+const BYPASSED_BG: Color32 = Color32::from_rgb(0x26, 0x28, 0x2b);
 
 /// One side of an occupied cell: `out` is the right side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,6 +436,8 @@ pub fn edit_bar(ui: &mut Ui, st: &mut AppState, cat: &Catalog, tx: &Sender<Comma
     }
 }
 
+/// A block: kind stripe, name and channel badge. The selected block has a halo. A bypassed
+/// one goes grey, with the cable running through it under its name.
 fn paint_block(p: &egui::Painter, r: Rect, c: &GridCell, st: &AppState, hovered: bool) {
     let blk = st
         .body
@@ -442,44 +445,48 @@ fn paint_block(p: &egui::Painter, r: Rect, c: &GridCell, st: &AppState, hovered:
         .and_then(|b| b.blocks.iter().find(|b| b.effect_id == c.effect_id));
     let scene = usize::from(st.scene);
     let bypassed = blk.is_some_and(|b| b.scene_bypass.get(scene).copied().unwrap_or(false));
-    let fill = if bypassed {
-        CORAL.linear_multiply(0.25)
-    } else {
-        CELL_BG
-    };
+    let fill = if bypassed { BYPASSED_BG } else { CELL_BG };
     let selected = st.selected_cell == Some((c.row, c.col));
+    if selected {
+        let halo = egui::Shadow {
+            offset: [0, 0],
+            blur: 14,
+            spread: 2,
+            color: ACCENT.gamma_multiply(0.7),
+        };
+        p.add(halo.as_shape(r, 6.0));
+    }
     let edge = if selected {
-        Stroke::new(2.0, ACCENT)
+        Stroke::new(1.5, ACCENT)
     } else if hovered {
         Stroke::new(1.0, ACCENT.linear_multiply(0.5))
     } else {
         Stroke::new(1.0, EDGE)
     };
     p.rect(r, 6.0, fill, edge, egui::StrokeKind::Inside);
+    if bypassed {
+        p.line_segment([r.left_center(), r.right_center()], Stroke::new(2.0, CABLE));
+    }
     let family = catalog::current().family_for_effect(c.effect_id);
     let stripe = family.map_or(EDGE, |(f, _)| tint(&f.family));
-    let stripe = if bypassed {
-        stripe.linear_multiply(0.25)
-    } else {
-        stripe
-    };
+    let stripe = if bypassed { EDGE } else { stripe };
     let bar = Rect::from_min_max(
         Pos2::new(r.left() + 6.0, r.bottom() - 5.0),
         Pos2::new(r.right() - 6.0, r.bottom() - 2.5),
     );
     p.rect_filled(bar, 1.0, stripe);
     let text = if bypassed {
-        Color32::from_gray(150)
+        Color32::from_gray(175)
     } else {
         Color32::from_gray(225)
     };
-    p.text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        &c.name,
-        FontId::proportional(12.0),
-        text,
-    );
+    let name = p.layout_no_wrap(c.name.clone(), FontId::proportional(12.0), text);
+    let at = Align2::CENTER_CENTER.anchor_size(r.center(), name.size());
+    if bypassed {
+        // The name sits on a patch of the fill, so the cable does not cross it.
+        p.rect_filled(at.expand2(Vec2::new(4.0, 1.0)), 3.0, fill);
+    }
+    p.galley(at.min, name, text);
     if let Some(&ch) = blk.and_then(|b| b.scene_channels.get(scene)) {
         let badge = Rect::from_min_size(r.right_top() + Vec2::new(-16.0, 3.0), Vec2::splat(13.0));
         p.rect_filled(badge, 3.0, ACCENT.linear_multiply(0.3));

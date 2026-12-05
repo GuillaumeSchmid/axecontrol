@@ -127,6 +127,31 @@ fn grid_edit_bar_follows_the_selected_cell() {
     );
 }
 
+/// Space bypasses the block selected on the grid: the capture shows the bypass write. (The
+/// fake unit's re-read reverts the bypass itself.)
+#[test]
+fn space_bypasses_the_grid_selection() {
+    let mut h = loaded();
+    get(&h, "capture.toggle").click();
+    wait(&mut h, "the capture panel", |h| {
+        find(h, "capture.record").is_some()
+    });
+    get(&h, "capture.record").click();
+    get(&h, AMP).click();
+    wait(&mut h, "the amp selected", |h| {
+        value(h, "status.selected").as_deref() == Some("selected eid 58")
+    });
+    h.key_press(Key::Space);
+    let write = crate::codec::axe3::build_set_bypass(58, true);
+    wait(&mut h, "the bypass write", |h| {
+        h.state()
+            .state
+            .frames
+            .iter()
+            .any(|(d, _, f)| *d == crate::device::link::Dir::Tx && *f == write)
+    });
+}
+
 /// Every block has an input and an output plug; a plug click does not select the cell.
 #[test]
 fn blocks_have_plugs() {
