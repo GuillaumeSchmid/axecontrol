@@ -43,8 +43,9 @@ pub enum Command {
         ch: u8,
     },
     SetScene(u8),
-    /// Move, cable, place or remove a block; the preset is re-read afterwards.
-    GridEdit(GridEdit),
+    /// Move, cable, place or remove blocks, in order, stopping at the first edit that fails
+    /// (a cable routed through new shunts is several); the preset is re-read afterwards.
+    GridEdit(Vec<GridEdit>),
     SetSceneName(u8, String),
     SelectPreset(u16),
     SetPresetName(String),
@@ -778,9 +779,14 @@ impl Worker {
             Command::SetScene(i) => {
                 self.with(|d| d.set_scene(i));
             }
-            Command::GridEdit(e) => {
-                // Re-read even on failure: a stopped edit may have done its first steps.
-                self.with(|d| d.grid_edit(e));
+            Command::GridEdit(edits) => {
+                // In order; the first failure stops the rest. Re-read even on failure: a
+                // stopped edit may have done its first steps.
+                for e in edits {
+                    if self.with(|d| d.grid_edit(e)).is_none() {
+                        break;
+                    }
+                }
                 self.request_refresh();
             }
             Command::SetSceneName(i, n) => {

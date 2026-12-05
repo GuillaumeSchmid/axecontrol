@@ -127,6 +127,19 @@ fn grid_edit_bar_follows_the_selected_cell() {
     );
 }
 
+/// Every block has an input and an output plug; a plug click does not select the cell.
+#[test]
+fn blocks_have_plugs() {
+    let mut h = loaded();
+    assert!(find(&h, "grid.plug.in.1.5").is_some());
+    get(&h, "grid.plug.out.1.5").click();
+    h.run_steps(3);
+    assert_eq!(
+        value(&h, "status.selected").as_deref(),
+        Some("nothing selected")
+    );
+}
+
 /// The amp's panel: one tab per editor page, a page's worth of params, another tab shows
 /// other params.
 #[test]

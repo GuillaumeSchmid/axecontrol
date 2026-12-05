@@ -172,7 +172,8 @@ impl AxeApp {
 
     /// Axe-Edit's keyboard shortcuts for what this app can do: Space bypasses or engages the
     /// selected block, Ctrl+1..8 selects a scene, Ctrl+T opens the tuner, P the preset
-    /// list, the arrows move the grid selection. Off while a text field has the keyboard.
+    /// list, the arrows move the grid selection; Escape leaves route mode. Off while a text
+    /// field has the keyboard.
     fn shortcuts(&mut self, ui: &egui::Ui) {
         use egui::Key;
         if ui.ctx().egui_wants_keyboard_input() {
@@ -188,7 +189,7 @@ impl AxeApp {
             Key::Num7,
             Key::Num8,
         ];
-        let (space, tuner, presets, scene, arrow) = ui.input(|i| {
+        let (space, tuner, presets, scene, arrow, escape) = ui.input(|i| {
             // The event's own modifiers: held keys are not in `i.modifiers` when a script
             // injects the key.
             let hit = |key: Key, command: bool| {
@@ -222,8 +223,12 @@ impl AxeApp {
                 hit(Key::P, false),
                 SCENES.iter().position(|k| hit(*k, true)),
                 arrows.iter().find(|a| hit(a.0, false)).map(|a| a.1),
+                hit(Key::Escape, false),
             )
         });
+        if escape {
+            self.state.route = None;
+        }
         if let (true, Some(eid)) = (space, self.state.selected) {
             self.toggle_bypass(eid);
         }
@@ -271,7 +276,16 @@ impl AxeApp {
             .show(ui, |ui| grid::show(ui, &self.state))
             .inner;
         match picked {
-            Some(grid::Pick::Select(row, col)) => self.state.select_cell(row, col),
+            Some(grid::Pick::Select(row, col)) => {
+                self.state.route = None;
+                self.state.select_cell(row, col);
+            }
+            Some(grid::Pick::Plug(p)) if self.state.can_write() => {
+                if let Some(edits) = grid::click_plug(&mut self.state, p) {
+                    let _ = self.tx.send(Command::GridEdit(edits));
+                }
+            }
+            Some(grid::Pick::Plug(_)) => {}
             Some(grid::Pick::Bypass(eid)) => {
                 self.state.select_block(eid);
                 self.toggle_bypass(eid);

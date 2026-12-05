@@ -2,6 +2,12 @@
 //! click selects a cell and a double-click bypasses or engages its block; engaged blocks
 //! carry their kind's colour, bypassed ones go grey. The edit bar below moves, cables,
 //! places and removes blocks.
+//!
+//! Each occupied cell has a plug on its left (input) and right (output) side. Clicking one
+//! starts route mode: a click on a plug of the other side, further along the chain, cables
+//! the two; a click on a plug already cabled to it (drawn red) removes that cable. A cable
+//! that skips columns is routed along the output's row through shunts placed in its empty
+//! cells.
 
 use super::state::AppState;
 use super::test_id::TestId;
@@ -20,6 +26,124 @@ const GAP_Y: f32 = 10.0;
 const CELL_BG: Color32 = Color32::from_rgb(0x1c, 0x21, 0x28);
 const CABLE: Color32 = Color32::from_rgb(0x7f, 0x95, 0xa8);
 const EDGE: Color32 = Color32::from_rgb(0x4a, 0x55, 0x64);
+/// Cables and plugs a click would remove.
+const UNPLUG: Color32 = Color32::from_rgb(0xe5, 0x3e, 0x3e);
+const PLUG_R: f32 = 4.0;
+
+/// One side of an occupied cell: `out` is the right side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plug {
+    pub row: u8,
+    pub col: u8,
+    pub out: bool,
+}
+
+fn cell_index(row: u8, col: u8) -> u8 {
+    col * ROWS as u8 + row
+}
+
+/// The plugs cabled to `p`: sources in the previous column for an input, targets in the
+/// next column for an output.
+pub fn cabled(body: &PresetBody, p: Plug) -> Vec<Plug> {
+    if p.out {
+        body.grid
+            .iter()
+            .filter(|c| c.col == p.col + 1 && c.from_rows.contains(&p.row))
+            .map(|c| Plug {
+                row: c.row,
+                col: c.col,
+                out: false,
+            })
+            .collect()
+    } else if p.col == 0 {
+        vec![]
+    } else {
+        cell_at(body, p.row, p.col)
+            .map(|c| {
+                c.from_rows.iter().map(|&r| Plug {
+                    row: r,
+                    col: p.col - 1,
+                    out: true,
+                })
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
+/// The edits that cable plugs `a` and `b`, in either order: one output, one input in a later
+/// column, both on occupied cells. Columns in between are bridged along the output's row:
+/// empty cells get a shunt, shunts are reused, anything else refuses (`None`). Cables that
+/// already exist are skipped, so the list may be empty.
+pub fn route(body: &PresetBody, a: Plug, b: Plug) -> Option<Vec<GridEdit>> {
+    let (from, to) = match (a.out, b.out) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return None,
+    };
+    if from.col >= to.col
+        || cell_at(body, from.row, from.col).is_none()
+        || cell_at(body, to.row, to.col).is_none()
+    {
+        return None;
+    }
+    let mut edits = Vec::new();
+    let mut prev = from.row;
+    let mut link = |edits: &mut Vec<GridEdit>, col: u8, row: u8, cell: Option<&GridCell>| {
+        if !cell.is_some_and(|c| c.from_rows.contains(&prev)) {
+            edits.push(GridEdit::Link {
+                from: cell_index(prev, col - 1),
+                to: cell_index(row, col),
+                connect: true,
+            });
+        }
+        prev = row;
+    };
+    for col in from.col + 1..to.col {
+        let cell = cell_at(body, from.row, col);
+        match cell {
+            None => edits.push(GridEdit::Insert {
+                cell: cell_index(from.row, col),
+                type_id: axe3::BLOCK_TYPE_SHUNT,
+            }),
+            Some(c) if c.is_shunt => {}
+            Some(_) => return None,
+        }
+        link(&mut edits, col, from.row, cell);
+    }
+    link(&mut edits, to.col, to.row, cell_at(body, to.row, to.col));
+    Some(edits)
+}
+
+/// A click on plug `p`: starts, restarts or ends route mode (`st.route`). Returns the edits
+/// to send when it cables or uncables two plugs.
+pub fn click_plug(st: &mut AppState, p: Plug) -> Option<Vec<GridEdit>> {
+    let body = st.body.as_ref()?;
+    let Some(start) = st.route.take() else {
+        st.route = Some(p);
+        return None;
+    };
+    if start == p {
+        return None;
+    }
+    if cabled(body, start).contains(&p) {
+        let (from, to) = if start.out { (start, p) } else { (p, start) };
+        return Some(vec![GridEdit::Link {
+            from: cell_index(from.row, from.col),
+            to: cell_index(to.row, to.col),
+            connect: false,
+        }]);
+    }
+    match route(body, start, p) {
+        Some(edits) if !edits.is_empty() => Some(edits),
+        // Not a target: route from this plug instead.
+        _ => {
+            st.route = Some(p);
+            None
+        }
+    }
+}
 
 /// What the user did to a cell of the grid.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,6 +152,7 @@ pub enum Pick {
     Select(u8, u8),
     /// Bypass or engage it (and select it).
     Bypass(u16),
+    Plug(Plug),
 }
 
 /// Stripe colour by the kind of effect, so the chain reads at a glance.
@@ -93,6 +218,25 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
     let painter = ui.painter().clone();
     let cable = Stroke::new(2.0, CABLE);
 
+    let unplug = st.route.map(|p| cabled(body, p)).unwrap_or_default();
+    let removable = |fr: u8, row: u8, col: u8| {
+        st.route.is_some_and(|p| {
+            let (from, to) = (
+                Plug {
+                    row: fr,
+                    col: col - 1,
+                    out: true,
+                },
+                Plug {
+                    row,
+                    col,
+                    out: false,
+                },
+            );
+            (p == from && unplug.contains(&to)) || (p == to && unplug.contains(&from))
+        })
+    };
+
     // Cables first, so cells draw over the line ends.
     for c in &body.grid {
         let (row, col) = (usize::from(c.row), usize::from(c.col));
@@ -103,6 +247,11 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
             }
             let from = rect_of(usize::from(fr), col - 1).right_center();
             let mid = (from.x + to.x) / 2.0;
+            let cable = if removable(fr, c.row, c.col) {
+                Stroke::new(2.0, UNPLUG)
+            } else {
+                cable
+            };
             painter.line_segment([from, Pos2::new(mid, from.y)], cable);
             painter.line_segment([Pos2::new(mid, from.y), Pos2::new(mid, to.y)], cable);
             painter.line_segment([Pos2::new(mid, to.y), to], cable);
@@ -140,6 +289,45 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
             }
             _ if resp.clicked() => clicked = Some(Pick::Select(row, col)),
             _ => {}
+        }
+    }
+    // Plugs after the cells, so they take the click over the cell under them.
+    for c in &body.grid {
+        let r = rect_of(usize::from(c.row), usize::from(c.col));
+        for out in [false, true] {
+            if (out && usize::from(c.col) + 1 == COLS) || (!out && c.col == 0) {
+                continue;
+            }
+            let p = Plug {
+                row: c.row,
+                col: c.col,
+                out,
+            };
+            let at = if out {
+                r.right_center()
+            } else {
+                r.left_center()
+            };
+            let side = if out { "out" } else { "in" };
+            let resp = ui
+                .interact(
+                    Rect::from_center_size(at, Vec2::splat(PLUG_R * 3.5)),
+                    ui.scope_id().with(("plug", p.row, p.col, out)),
+                    Sense::click(),
+                )
+                .on_hover_text(if out { "Output" } else { "Input" })
+                .test_id(format!("grid.plug.{side}.{}.{}", c.row, c.col));
+            let (fill, edge) = match st.route {
+                Some(s) if s == p => (ACCENT, ACCENT),
+                Some(_) if unplug.contains(&p) => (UNPLUG, UNPLUG),
+                Some(s) if route(body, s, p).is_some_and(|e| !e.is_empty()) => (CELL_BG, ACCENT),
+                _ if resp.hovered() => (CELL_BG, ACCENT),
+                _ => (CELL_BG, CABLE),
+            };
+            painter.circle(at, PLUG_R, fill, Stroke::new(1.5, edge));
+            if resp.clicked() {
+                clicked = Some(Pick::Plug(p));
+            }
         }
     }
     clicked
@@ -236,7 +424,7 @@ pub fn edit_bar(ui: &mut Ui, st: &mut AppState, cat: &Catalog, tx: &Sender<Comma
         });
     });
     let Some(e) = edit else { return };
-    let _ = tx.send(Command::GridEdit(e));
+    let _ = tx.send(Command::GridEdit(vec![e]));
     match e {
         // Keep the moved block selected, so it can move again.
         GridEdit::Move { down, .. } => {
@@ -307,8 +495,11 @@ fn paint_block(p: &egui::Painter, r: Rect, c: &GridCell, st: &AppState, hovered:
 
 #[cfg(test)]
 mod tests {
-    use super::neighbour;
-    use crate::codec::body::GridCell;
+    use super::{Plug, cabled, click_plug, neighbour, route};
+    use crate::codec::axe3::BLOCK_TYPE_SHUNT;
+    use crate::codec::body::{GridCell, PresetBody};
+    use crate::device::worker::GridEdit;
+    use crate::ui::state::AppState;
 
     fn cell(effect_id: u16, row: u8, col: u8) -> GridCell {
         GridCell {
@@ -340,5 +531,116 @@ mod tests {
         assert_eq!(neighbour(&g, Some(59), 0, -1), Some(58));
         assert_eq!(neighbour(&g, Some(62), 1, 0), None); // the end of the chain
         assert_eq!(neighbour(&g, Some(58), 0, -1), None);
+    }
+
+    fn wired(effect_id: u16, row: u8, col: u8, from_rows: &[u8]) -> GridCell {
+        GridCell {
+            from_rows: from_rows.to_vec(),
+            ..cell(effect_id, row, col)
+        }
+    }
+
+    fn plug(row: u8, col: u8, out: bool) -> Plug {
+        Plug { row, col, out }
+    }
+
+    fn link(from: (u8, u8), to: (u8, u8), connect: bool) -> GridEdit {
+        let ix = |(r, c): (u8, u8)| c * 6 + r;
+        GridEdit::Link {
+            from: ix(from),
+            to: ix(to),
+            connect,
+        }
+    }
+
+    /// Input (1,0) cabled to amp (1,1); unwired: comp (2,1), drive (2,2), a shunt (1,3) and
+    /// cab (1,4). (1,2) is empty.
+    fn body() -> PresetBody {
+        PresetBody {
+            scene_names: vec![],
+            grid: vec![
+                wired(37, 1, 0, &[]),
+                wired(58, 1, 1, &[1]),
+                wired(46, 2, 1, &[]),
+                wired(50, 2, 2, &[]),
+                wired(1025, 1, 3, &[]),
+                wired(62, 1, 4, &[]),
+            ],
+            blocks: vec![],
+        }
+    }
+
+    #[test]
+    fn cabled_plugs_on_both_sides() {
+        let b = body();
+        assert_eq!(cabled(&b, plug(1, 0, true)), vec![plug(1, 1, false)]);
+        assert_eq!(cabled(&b, plug(1, 1, false)), vec![plug(1, 0, true)]);
+        assert!(cabled(&b, plug(2, 1, false)).is_empty());
+        assert!(cabled(&b, plug(1, 0, false)).is_empty());
+    }
+
+    #[test]
+    fn route_only_runs_forward_from_an_output_to_an_input() {
+        let b = body();
+        // next column, either click order
+        let one = Some(vec![link((1, 0), (2, 1), true)]);
+        assert_eq!(route(&b, plug(1, 0, true), plug(2, 1, false)), one);
+        assert_eq!(route(&b, plug(2, 1, false), plug(1, 0, true)), one);
+        // same side, backwards, same column, empty cell: refused
+        assert_eq!(route(&b, plug(1, 0, true), plug(1, 1, true)), None);
+        assert_eq!(route(&b, plug(1, 1, false), plug(1, 0, false)), None);
+        assert_eq!(route(&b, plug(1, 1, true), plug(1, 0, false)), None);
+        assert_eq!(route(&b, plug(1, 1, true), plug(2, 1, false)), None);
+        assert_eq!(route(&b, plug(1, 1, true), plug(0, 4, false)), None);
+        // an existing cable: nothing to send
+        assert_eq!(route(&b, plug(1, 0, true), plug(1, 1, false)), Some(vec![]));
+    }
+
+    #[test]
+    fn far_routes_fill_the_output_row_with_shunts() {
+        let b = body();
+        // amp (1,1) to cab (1,4): a shunt in (1,2), the shunt in (1,3) reused
+        assert_eq!(
+            route(&b, plug(1, 1, true), plug(1, 4, false)),
+            Some(vec![
+                GridEdit::Insert {
+                    cell: 2 * 6 + 1,
+                    type_id: BLOCK_TYPE_SHUNT
+                },
+                link((1, 1), (1, 2), true),
+                link((1, 2), (1, 3), true),
+                link((1, 3), (1, 4), true),
+            ])
+        );
+        // comp (2,1) to cab: the drive sits in row 2
+        assert_eq!(route(&b, plug(2, 1, true), plug(1, 4, false)), None);
+    }
+
+    #[test]
+    fn plug_clicks_cable_uncable_and_restart() {
+        let mut st = AppState {
+            body: Some(body()),
+            ..AppState::default()
+        };
+        assert_eq!(click_plug(&mut st, plug(1, 0, true)), None);
+        assert_eq!(st.route, Some(plug(1, 0, true)));
+        // a cabled plug removes the cable and leaves route mode
+        assert_eq!(
+            click_plug(&mut st, plug(1, 1, false)),
+            Some(vec![link((1, 0), (1, 1), false)])
+        );
+        assert_eq!(st.route, None);
+        // n to n: the cabled output still links to another input
+        click_plug(&mut st, plug(1, 0, true));
+        assert_eq!(
+            click_plug(&mut st, plug(2, 1, false)),
+            Some(vec![link((1, 0), (2, 1), true)])
+        );
+        // not a target: route mode restarts from it; the same plug again leaves it
+        click_plug(&mut st, plug(1, 0, true));
+        assert_eq!(click_plug(&mut st, plug(1, 1, true)), None);
+        assert_eq!(st.route, Some(plug(1, 1, true)));
+        assert_eq!(click_plug(&mut st, plug(1, 1, true)), None);
+        assert_eq!(st.route, None);
     }
 }

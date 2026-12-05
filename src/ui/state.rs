@@ -37,6 +37,8 @@ pub struct AppState {
     pub selected: Option<u16>,
     /// Selected grid cell `(row, col)`, empty or not; the grid edit bar acts on it.
     pub selected_cell: Option<(u8, u8)>,
+    /// Route mode: the plug a cable starts from (`grid::click_plug`).
+    pub route: Option<super::grid::Plug>,
     pub frames: VecDeque<(Dir, Instant, Vec<u8>)>,
     pub last_error: Option<String>,
     /// Raw per (eid, channel, pid) as last read from the device; only `Event::Grid` fills it.
@@ -65,6 +67,7 @@ impl Default for AppState {
             stale: BTreeSet::new(),
             selected: None,
             selected_cell: None,
+            route: None,
             frames: VecDeque::new(),
             last_error: None,
             last_read: BTreeMap::new(),
