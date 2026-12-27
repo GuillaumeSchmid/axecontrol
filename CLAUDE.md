@@ -148,6 +148,9 @@ params under `$XDG_CONFIG_HOME/axecontrol/`. Fake mode uses `Store::Off`: no cac
   seen on the wire, the format of the official editor's definitions cache
   (`assets/effectDefinitions_10_33p2.cache`), and a check of the walk and catalog against
   it, with the known gaps. Read it before changing `device/walk.rs` or `catalog.rs`.
+- `assets/footswitch-protocol.md` — the foot controller (FC) settings: parameter map of blocks
+  199, 200 and the FC part of Global, every switch function with its parameters, and the
+  sequences Axe-Edit III uses. Read it before changing `device/fc.rs` or `ui/fc.rs`.
 - `assets/init.mon.yaml` — frame-by-frame log of the first 515 s of
   `assets/init.mon.pcap`, an Axe-Edit III session. Regenerate with
   `python3 tools/usb-capture/decode.py <capture.pcap> <out.yaml> [usb device] [notes.yaml]`

@@ -473,6 +473,10 @@ two empty cells, and places Quick Build blocks with a plain 0x32 whatever the ce
 
 ### 4.21 Foot controller layouts (block 199)
 
+`footswitch-protocol.md` holds the full map of blocks 199 and 200, the functions with their
+parameters, and the category colours, from the decompiled editor. It answers what is marked
+"not mapped", "not found yet" and "not identified" below.
+
 From `nam.mon.pcapng` (161 – 243 s): Axe-Edit III's FC pages read the Footcontroller block
 (199) with sub 0x1A (4.6), 1207 requests on 371 ids, and sub 0x1B on 227. Parameter
 `base + layout x 12 + switch` (layout 0 – 8, switch 0 – 11) holds one field of one switch;
