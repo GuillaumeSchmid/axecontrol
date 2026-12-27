@@ -145,6 +145,19 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String, scene: &mut u
             let index = p.get(5..7).map_or(0, |c| sysex::decode14(c[0], c[1]));
             vec![directory_reply(index, name)]
         }
+        // The foot controller's category colours: raw reads of Global parameters.
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [axe3::SUB_RAW_VALUE, 0, p @ ..])
+            if p.len() >= 4 && sysex::decode14(p[0], p[1]) == super::fc::GLOBAL =>
+        {
+            let Some(c) = super::fc::fake_category_color(sysex::decode14(p[2], p[3])) else {
+                return vec![];
+            };
+            let mut r = vec![axe3::SUB_RAW_VALUE, 0];
+            r.extend(&p[..4]);
+            r.push(c);
+            r.extend([0; 8]);
+            reply(axe3::FN_PARAMETER_SETGET, &r)
+        }
         (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [sub @ (0x09 | 0x1a | 0x1b), 0, p @ ..])
             if p.len() >= 4
                 && (sysex::decode14(p[0], p[1]) == super::fc::BLOCK

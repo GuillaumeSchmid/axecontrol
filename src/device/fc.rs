@@ -12,6 +12,7 @@
 use super::driver::{Axe3Driver, DriverError};
 
 pub const BLOCK: u16 = 199;
+pub const GLOBAL: u16 = 1;
 pub const LAYOUTS: usize = 9;
 pub const SWITCHES: usize = 12;
 const TAP_CATEGORY: u16 = 0;
@@ -66,6 +67,23 @@ pub const COLORS: [&str; 13] = [
     "Off",
 ];
 
+/// Global parameters (block 1) holding the ring colour, an index into `COLORS`, that a
+/// category (an index into `CATEGORIES`) gives a switch left at `Default`
+/// (assets/footswitch-protocol.md 6.2), in id order: later firmwares added the last ones.
+const CATEGORY_COLORS: [(usize, u16); 11] = [
+    (1, 6105),
+    (2, 6106),
+    (3, 6107),
+    (4, 6108),
+    (5, 6109),
+    (6, 6110),
+    (7, 6111),
+    (10, 7502),
+    (11, 14645),
+    (12, 14646),
+    (13, 14647),
+];
+
 /// What a switch does on a tap or a hold, as the unit's text (`Scene`, `Select`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Action {
@@ -99,6 +117,63 @@ pub struct FcConfig {
     pub layouts: Vec<Layout>,
     /// What the FC shows, when known (`read_shown`).
     pub shown: Option<Shown>,
+    /// Default ring colour per category, indices into `COLORS`; 0 when the unit gives none.
+    pub category_colors: [u8; CATEGORIES.len()],
+}
+
+impl FcConfig {
+    /// The colour of a switch's ring, a name of `COLORS`: its own, else its Tap function's.
+    /// `Default` when neither is known.
+    pub fn ring_color<'a>(&self, sw: &'a Switch) -> &'a str {
+        match sw.color.as_str() {
+            "" | "Default" => self.default_color(&sw.tap),
+            own => own,
+        }
+    }
+
+    /// The colour a function gives a ring left at `Default`. Looper colours are fixed per
+    /// function, as Axe-Edit III draws them. ponytail: a Per-Preset switch takes the colour
+    /// of the preset's own switch, which is not read; it stays `Default` until block 200 is.
+    pub fn default_color(&self, a: &Action) -> &'static str {
+        if !a.is_assigned() {
+            return "Off";
+        }
+        if a.category == "Looper" {
+            return match a.function.as_str() {
+                "Record" => "Red",
+                "Play/Stop" => "Green",
+                "Reverse" => "Orange",
+                "Once" => "Blue",
+                "Undo/Erase" => "Purple",
+                "Half Speed" => "Pink",
+                _ => COLORS[0],
+            };
+        }
+        let index = CATEGORIES
+            .iter()
+            .position(|c| *c == a.category)
+            .map_or(0, |c| usize::from(self.category_colors[c]));
+        COLORS.get(index).copied().unwrap_or(COLORS[0])
+    }
+}
+
+/// The default ring colour of each category. The first parameter the unit does not answer
+/// ends the read: an older firmware may lack the later categories.
+fn read_category_colors(d: &mut Axe3Driver) -> Result<[u8; CATEGORIES.len()], DriverError> {
+    let mut colors = [0; CATEGORIES.len()];
+    for (category, pid) in CATEGORY_COLORS {
+        match d.raw_value(GLOBAL, pid) {
+            Ok(v) => {
+                colors[category] = u8::try_from(v)
+                    .ok()
+                    .filter(|&c| usize::from(c) < COLORS.len())
+                    .unwrap_or(0);
+            }
+            Err(DriverError::Timeout(_)) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(colors)
 }
 
 /// The layout the foot controller shows and its 12 mini-display texts.
@@ -253,7 +328,8 @@ pub fn apply(d: &mut Axe3Driver, e: &FcEdit) -> Result<(), DriverError> {
     Ok(())
 }
 
-/// Every layout, 549 value reads, then what the FC shows. The first unanswered read stops it.
+/// Every layout, 549 value reads, then what the FC shows and the category colours. The first
+/// unanswered read of a layout stops it.
 pub fn read(d: &mut Axe3Driver) -> Result<FcConfig, DriverError> {
     let mut text = |p| d.value_text(BLOCK, p);
     let mut layouts = Vec::with_capacity(LAYOUTS);
@@ -275,7 +351,19 @@ pub fn read(d: &mut Axe3Driver) -> Result<FcConfig, DriverError> {
         layouts.push(Layout { name, switches });
     }
     let shown = read_shown(d)?;
-    Ok(FcConfig { layouts, shown })
+    let category_colors = read_category_colors(d)?;
+    Ok(FcConfig {
+        layouts,
+        shown,
+        category_colors,
+    })
+}
+
+/// The raw value the fake unit answers for a category colour: the owner's unit in
+/// nam.mon.pcapng.
+pub fn fake_category_color(pid: u16) -> Option<u8> {
+    let i = CATEGORY_COLORS.iter().position(|c| c.1 == pid)?;
+    Some([2, 4, 1, 6, 5, 3, 9, 0, 2, 4, 1][i])
 }
 
 /// The text the fake unit answers for an FC parameter: layout `n` named `LAYOUT n`, its
@@ -339,6 +427,7 @@ mod tests {
         assert_eq!(cfg.layouts.len(), LAYOUTS);
         assert_eq!(cfg.layouts[8].name, "LAYOUT 9");
         let sw = &cfg.layouts[0].switches[0];
+        assert_eq!(cfg.ring_color(sw), "Red"); // Scene, from Global 6107
         assert_eq!(
             (sw.tap.category.as_str(), sw.hold.function.as_str()),
             ("Scene", "Tuner")
@@ -348,6 +437,48 @@ mod tests {
         let silent = FakeLink::scripted(vec![]);
         let mut d = Axe3Driver::new(Box::new(silent), catalog::axe3(), Default::default());
         assert!(matches!(read(&mut d), Err(DriverError::Timeout(_))));
+    }
+
+    #[test]
+    fn a_ring_shows_its_own_colour_then_the_tap_functions() {
+        let mut cfg = FcConfig::default();
+        for (category, pid) in CATEGORY_COLORS {
+            cfg.category_colors[category] = fake_category_color(pid).unwrap();
+        }
+        let ring = |color: &str, category: &str, function: &str| {
+            let sw = Switch {
+                tap: Action {
+                    category: category.into(),
+                    function: function.into(),
+                },
+                color: color.into(),
+                ..Default::default()
+            };
+            cfg.ring_color(&sw).to_string()
+        };
+        assert_eq!(ring("Default", "Bank", "Select"), "Orange");
+        assert_eq!(ring("Default", "Song Section", "Select"), "Red");
+        assert_eq!(ring("Teal", "Bank", "Select"), "Teal");
+        assert_eq!(ring("Off", "Bank", "Select"), "Off");
+        assert_eq!(ring("Default", "Looper", "Once"), "Blue");
+        assert_eq!(ring("Default", "Unassigned", "--"), "Off");
+        assert_eq!(ring("Default", "View", "Select"), "Default");
+        assert_eq!(ring("Default", "Per-Preset", "Placeholder"), "Default");
+    }
+
+    #[test]
+    fn category_colours_end_at_the_first_silence() {
+        let reply = |pid: u16, v: u8| {
+            let [lo, hi] = [(pid & 0x7f) as u8, (pid >> 7) as u8];
+            let p = [0x1b, 0, 1, 0, lo, hi, v, 0, 0, 0, 0, 0, 0, 0, 0];
+            let frame = crate::codec::sysex::build(crate::codec::axe3::MODEL, 0x01, &p);
+            (crate::codec::axe3::build_raw_value(1, pid), vec![frame])
+        };
+        // 6106 answers a colour that does not exist, 6107 nothing
+        let fake = FakeLink::scripted(vec![reply(6105, 2), reply(6106, 99)]);
+        let mut d = Axe3Driver::new(Box::new(fake), catalog::axe3(), Default::default());
+        let colors = read_category_colors(&mut d).unwrap();
+        assert_eq!(colors[..4], [0, 2, 0, 0]);
     }
 
     #[test]

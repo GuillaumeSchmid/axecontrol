@@ -13,7 +13,9 @@ const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/axe3/gift-of-tone.syx"
 );
-const SIZE: egui::Vec2 = egui::vec2(1280.0, 800.0);
+/// Wide enough for the top bar to stay on one row with the catalog badge: worker tests swap
+/// the global catalog, the badge comes and goes, and a rewrap moves the grid under a click.
+const SIZE: egui::Vec2 = egui::vec2(1600.0, 800.0);
 /// The amp of the fixture's chain.
 const AMP: &str = "grid.cell.1.5";
 

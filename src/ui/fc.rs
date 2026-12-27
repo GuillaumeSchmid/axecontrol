@@ -58,19 +58,10 @@ impl FcState {
     }
 }
 
-/// The ring of a switch left at `Default`: its Tap category's colour. The manual (p. 2)
-/// names presets green and banks yellow; effects show cyan in Axe-Edit III. ponytail: the
-/// other categories' colours are not read from the unit yet (its Ring Colors page), so
-/// they show grey; read them once that page is captured.
-fn ring(category: &str) -> Color32 {
-    let named = match category {
-        "Preset" => "Green",
-        "Bank" => "Yellow",
-        "Effect" => "Cyan",
-        "" | "Unassigned" => return Color32::from_gray(60),
-        _ => return Color32::from_gray(150),
-    };
-    swatch(named).unwrap_or(Color32::GRAY)
+/// A ring lit in the named colour: dark for Off, light grey for a colour the app does not
+/// know (`Default`).
+fn ring(name: &str) -> Color32 {
+    swatch(name).unwrap_or(Color32::from_gray(if name == "Off" { 60 } else { 150 }))
 }
 
 /// Swatch colour for a ring colour name, after Axe-Edit III's colour selector; `None` for
@@ -91,11 +82,6 @@ fn swatch(name: &str) -> Option<Color32> {
         "Yellow-Green" => rgb(0xc8, 0xf0, 0x28),
         _ => return None,
     })
-}
-
-/// A switch's ring: its own colour, else its Tap category's.
-fn ring_of(sw: &Switch) -> Color32 {
-    swatch(&sw.color).unwrap_or_else(|| ring(&sw.tap.category))
 }
 
 /// `Category: Function`, or `--` when unassigned.
@@ -209,13 +195,13 @@ pub fn show(ui: &mut Ui, st: &mut AppState, tx: &Sender<Command>) {
                     .as_ref()
                     .filter(|sh| sh.layout == fc.layout)
                     .map(|sh| &sh.labels);
-                picked_switch = pedalboard(ui, fc.model, layout, labels, fc.switch);
+                picked_switch = pedalboard(ui, fc.model, cfg, layout, labels, fc.switch);
                 ui.add_space(8.0);
                 if let Some(sw) = fc
                     .switch
                     .and_then(|s| layout.switches.get(s).map(|w| (s, w)))
                 {
-                    if let Some(e) = details(ui, fc.layout, sw.0, sw.1, editable) {
+                    if let Some(e) = details(ui, cfg, fc.layout, sw.0, sw.1, editable) {
                         edit = Some(e);
                     }
                 } else {
@@ -245,11 +231,12 @@ pub fn show(ui: &mut Ui, st: &mut AppState, tx: &Sender<Command>) {
     }
 }
 
-/// The pedalboard: a mini display over each switch, its ring coloured by the Tap category.
+/// The pedalboard: a mini display over each switch, its ring in the colour the FC lights.
 /// Returns the clicked switch.
 fn pedalboard(
     ui: &mut Ui,
     model: Model,
+    cfg: &FcConfig,
     layout: &crate::device::fc::Layout,
     labels: Option<&Vec<String>>,
     selected: Option<usize>,
@@ -345,7 +332,7 @@ fn pedalboard(
             );
             // footswitch and its ring
             let c = Pos2::new(cell.center().x, cell.bottom() - 30.0);
-            let colour = ring_of(sw);
+            let colour = ring(cfg.ring_color(sw));
             p.circle(c, 17.0, Color32::from_gray(45), Stroke::new(4.0, colour));
             p.circle_filled(c, 11.0, Color32::from_gray(140));
             p.text(
@@ -361,7 +348,7 @@ fn pedalboard(
                     Align2::RIGHT_BOTTOM,
                     "H",
                     FontId::proportional(11.0),
-                    ring(&sw.hold.category),
+                    ring(cfg.default_color(&sw.hold)),
                 );
             }
         }
@@ -372,7 +359,14 @@ fn pedalboard(
 /// The selected switch: ring colour swatches, then its Tap and Hold functions. Returns the
 /// edit the user made. Hold functions and the values of a function are shown, not edited:
 /// the unit was not seen taking them.
-fn details(ui: &mut Ui, layout: usize, s: usize, sw: &Switch, editable: bool) -> Option<FcEdit> {
+fn details(
+    ui: &mut Ui,
+    cfg: &FcConfig,
+    layout: usize,
+    s: usize,
+    sw: &Switch,
+    editable: bool,
+) -> Option<FcEdit> {
     let mut edit = None;
     ui.strong(format!("Switch {}", s + 1));
     ui.add_enabled_ui(editable, |ui| {
@@ -462,7 +456,9 @@ fn details(ui: &mut Ui, layout: usize, s: usize, sw: &Switch, editable: bool) ->
                             let current = CATEGORIES.iter().position(|c| *c == a.category);
                             let mut pick = current.unwrap_or(usize::MAX);
                             egui::ComboBox::from_id_salt(format!("fc_{id}_category"))
-                                .selected_text(egui::RichText::new(cat).color(ring(&a.category)))
+                                .selected_text(
+                                    egui::RichText::new(cat).color(ring(cfg.default_color(a))),
+                                )
                                 .show_index(ui, &mut pick, CATEGORIES.len(), |i| CATEGORIES[i])
                                 .on_hover_text(format!("{name} category"))
                                 .test_id(format!("fc.detail.{id}.category"));
