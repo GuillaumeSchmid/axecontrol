@@ -94,11 +94,33 @@ pub fn show(
         .cloned()
     else {
         // A sent preset switch clears every block until the re-read lands.
-        ui.label(if st.blocks.is_empty() && st.body.is_some() {
-            "Loading parameters..."
-        } else {
-            "No parameters decoded for this block"
+        // Bypass still works: the unit takes it for any block in the preset (NAM included).
+        let toggle = st.toggled_bypass(eid);
+        let mut set = None;
+        ui.horizontal_top(|ui| {
+            if let Some(next) = toggle {
+                let mut on = !next;
+                let text = egui::RichText::new("Bypass");
+                let text = if on { text.color(CORAL) } else { text };
+                if ui
+                    .toggle_value(&mut on, text)
+                    .test_id("block.bypass")
+                    .changed()
+                {
+                    set = Some(on);
+                }
+            }
+            ui.label(if st.blocks.is_empty() && st.body.is_some() {
+                "Loading parameters..."
+            } else {
+                "No parameters decoded for this block"
+            });
+            super::meters::show(ui, st, eid);
         });
+        if let Some(b) = set {
+            let _ = tx.send(Command::SetBypass { eid, bypassed: b });
+            st.set_bypass_local(eid, b);
+        }
         return;
     };
     let connected = st.is_connected();
@@ -183,7 +205,11 @@ pub fn show(
         };
         ui.add_enabled_ui(connected && note.is_none(), |ui| {
             // One scroll position per page.
-            let scroll = egui::ScrollArea::vertical().id_salt(("block.page", eid, tab));
+            let mut scroll = egui::ScrollArea::vertical().id_salt(("block.page", eid, tab));
+            if crate::codec::axe3::OUTPUT_EIDS.contains(&eid) {
+                // Room on the right for the output meters.
+                scroll = scroll.max_width(ui.available_width() - super::meters::WIDTH - GAP);
+            }
             scroll.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::splat(GAP);
                 match pages.get(tab) {
@@ -202,6 +228,7 @@ pub fn show(
                 }
             });
         });
+        super::meters::show(ui, st, eid);
     });
 
     if let Some(b) = set_bypass {

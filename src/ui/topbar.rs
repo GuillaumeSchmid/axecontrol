@@ -5,6 +5,7 @@ use super::test_id::TestId;
 use super::theme::AMBER;
 use crate::catalog;
 use crate::device::worker::Command;
+use egui::Color32;
 use std::sync::mpsc::Sender;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,6 +63,52 @@ fn shows_catalog_badge(firmware: (u8, u8), baseline: &str) -> bool {
     parse_baseline(baseline) != Some(firmware)
 }
 
+const SAVE_RED: Color32 = Color32::from_rgb(0xc0, 0x2a, 0x2a);
+
+/// The red Save button, live only once this app changed the preset. Its disk icon gets an
+/// amber dot while there are changes to save. Returns true when clicked.
+fn save_button(ui: &mut egui::Ui, edited: bool) -> bool {
+    // Room on the left of the label for the icon.
+    let label = egui::RichText::new("     Save").color(Color32::WHITE);
+    let resp = ui
+        .add_enabled(edited, egui::Button::new(label).fill(SAVE_RED))
+        .on_hover_text("Save this preset to a slot on the unit")
+        .on_disabled_hover_text("No changes to save")
+        .test_id("topbar.save");
+    let ink = if edited {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(150)
+    };
+    let disk = egui::Rect::from_center_size(
+        egui::pos2(resp.rect.left() + 13.0, resp.rect.center().y),
+        egui::vec2(11.0, 11.0),
+    );
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.2, ink);
+    p.rect_stroke(disk, 1.5, stroke, egui::StrokeKind::Inside);
+    // shutter on top, label below
+    let shutter = egui::Rect::from_min_max(
+        disk.left_top() + egui::vec2(2.5, 0.0),
+        disk.right_top() + egui::vec2(-3.0, 4.0),
+    );
+    p.rect_filled(shutter, 0.5, ink);
+    let tag = egui::Rect::from_min_max(
+        disk.left_bottom() + egui::vec2(2.5, -4.5),
+        disk.right_bottom() + egui::vec2(-2.5, -1.5),
+    );
+    p.rect_stroke(
+        tag,
+        0.5,
+        egui::Stroke::new(1.0, ink),
+        egui::StrokeKind::Inside,
+    );
+    if edited {
+        p.circle_filled(disk.right_top() + egui::vec2(1.0, -1.0), 3.0, AMBER);
+    }
+    resp.clicked()
+}
+
 /// `name_buf` is the preset-name edit buffer (owned by the app); `presets_open` toggles
 /// the preset browser.
 /// Returns true when Connect was pressed (the app shows "Connecting").
@@ -75,6 +122,7 @@ pub fn show(
     let mut connect = false;
     let mut committed = None;
     let mut switched = false;
+    let mut save = None;
     let writable = st.can_write();
     let count = st.preset_count();
     ui.horizontal_wrapped(|ui| {
@@ -88,19 +136,30 @@ pub fn show(
             let _ = tx.send(Command::Connect);
         }
         ui.label(status).test_id("status.connection");
-        if let ConnState::Connected { port, firmware, .. } = &st.connection {
-            ui.label(port.as_str()).test_id("topbar.port");
-            let fw = format!("{}.{:02}", firmware.0, firmware.1);
-            ui.label(format!("fw {fw}")).test_id("topbar.firmware");
-            let base = &catalog::current().firmware_baseline;
-            if shows_catalog_badge(*firmware, base) {
-                ui.label(egui::RichText::new(format!("catalog {base}")).color(AMBER))
-                    .test_id("topbar.catalog_badge");
+        // In a scope: these come and go (the badge with the catalog), and must not renumber
+        // the widgets after them, whose ids come from their order.
+        ui.scope(|ui| {
+            if let ConnState::Connected { port, firmware, .. } = &st.connection {
+                ui.label(port.as_str()).test_id("topbar.port");
+                let fw = format!("{}.{:02}", firmware.0, firmware.1);
+                ui.label(format!("fw {fw}")).test_id("topbar.firmware");
+                let base = &catalog::current().firmware_baseline;
+                if shows_catalog_badge(*firmware, base) {
+                    ui.label(egui::RichText::new(format!("catalog {base}")).color(AMBER))
+                        .test_id("topbar.catalog_badge");
+                }
             }
-        }
+        });
         ui.separator();
         ui.toggle_value(presets_open, "Presets")
             .test_id("topbar.presets");
+        let fc = ui
+            .toggle_value(&mut st.fc.open, "FC")
+            .on_hover_text("Foot controller layouts (FC-6, FC-12)")
+            .test_id("topbar.fc");
+        if fc.changed() && st.fc.open && st.is_connected() {
+            st.fc.load(tx, false);
+        }
         if let Some((n, name)) = &st.preset {
             // Disabled while disconnected or walking (`AppState::can_write`).
             ui.add_enabled_ui(writable, |ui| {
@@ -143,9 +202,15 @@ pub fn show(
                     None if !(r.has_focus() || r.lost_focus()) => name_buf.clone_from(name),
                     None => {}
                 }
+                if save_button(ui, st.edited) {
+                    save = Some(super::save::SaveDialog::new(*n));
+                }
             });
         }
     });
+    if save.is_some() {
+        st.save = save;
+    }
     if switched {
         st.preset_switch_sent();
     }

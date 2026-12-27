@@ -47,6 +47,17 @@ pub enum Command {
     /// (a cable routed through new shunts is several); the preset is re-read afterwards.
     GridEdit(Vec<GridEdit>),
     SetSceneName(u8, String),
+    /// Store the edit buffer of preset `from` to `slot`, which the unit then has loaded.
+    /// `overwrite`: the user confirmed replacing the preset in `slot`.
+    SavePreset {
+        from: u16,
+        slot: u16,
+        overwrite: bool,
+    },
+    /// Read the foot controller layouts; answered by `Event::Fc`.
+    ReadFc,
+    /// Change a foot controller setting, then read the layouts again (`Event::Fc`).
+    FcEdit(super::fc::FcEdit),
     SelectPreset(u16),
     SetPresetName(String),
     SetTempo(u16),
@@ -61,6 +72,10 @@ pub enum Command {
     ReadDefinitions,
     /// Re-read the stored preset names (also done once per connection).
     LoadPresetNames,
+    /// Send a NAM model transfer (`codec::nam::transfer`); answered by `Event::NamSent`.
+    SendNam(Vec<Vec<u8>>),
+    /// Read a NAM block's values as text (sub 0x1A, read-only); answered by `Event::NamBlock`.
+    ReadNam(u16),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +97,8 @@ pub enum Event {
     Scene(u8),
     Tempo(u16),
     TunerHz(f32),
+    /// Levels in dB of the preset's output blocks: (effect id, left, right).
+    Meters(Vec<(u16, f32, f32)>),
     /// The write was sent; the device does not acknowledge writes, so this is not a
     /// device acknowledgement.
     ParamAck {
@@ -90,6 +107,12 @@ pub enum Event {
         value: u16,
     },
     Error(String),
+    /// The edit buffer was changed by this app since the preset was loaded or saved.
+    Edited(bool),
+    /// The foot controller layouts, or `None` when the read stopped (an `Error` says why).
+    Fc(Option<Box<super::fc::FcConfig>>),
+    /// What the foot controller shows, read after it was told to show a layout.
+    FcShown(Option<super::fc::Shown>),
     /// The definition walk finished block `index` of `count` (0: it is starting).
     WalkProgress {
         index: usize,
@@ -116,6 +139,15 @@ pub enum Event {
         at: Instant,
         bytes: Vec<u8>,
     },
+    /// A NAM transfer went out (`Ok`: the frames the unit sent meanwhile, as hex) or was
+    /// stopped (`Err`, after the `Error` that says why).
+    NamSent(Result<Vec<String>, ()>),
+    /// A NAM block's values as the unit shows them: `(param id, text)`, the params it
+    /// answered. Param 0 is the model in its slot (`<EMPTY>` for none).
+    NamBlock {
+        eid: u16,
+        texts: Vec<(u16, String)>,
+    },
 }
 
 /// Called after every emitted event, from the worker thread and the capture tap.
@@ -123,12 +155,17 @@ pub type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 pub type MakeLink = Box<dyn Fn() -> Result<Box<dyn Link>, LinkError> + Send>;
 
+/// The NAM block params Axe-Edit III's editor reads (nam.mon.pcapng): 0 – 7 and 10 – 15.
+const NAM_PARAMS: std::ops::RangeInclusive<u16> = 0..=15;
+
 /// Loop intervals; tests shrink them.
 #[derive(Clone, Copy)]
 pub(crate) struct Timing {
     /// Longest wait on the link per loop turn (bounds command latency).
     pub idle: Duration,
     pub tuner: Duration,
+    /// Output meters, while the preset has outputs.
+    pub meters: Duration,
     /// Tempo and scene polls.
     pub slow: Duration,
     /// Refresh this long after the last broadcast seen.
@@ -147,6 +184,7 @@ impl Default for Timing {
         Timing {
             idle: Duration::from_millis(20),
             tuner: Duration::from_millis(50),
+            meters: Duration::from_millis(100),
             slow: Duration::from_secs(1),
             debounce: Duration::from_millis(100),
             max_wait: Duration::from_millis(500),
@@ -275,10 +313,15 @@ struct Worker {
     refresh_first: Option<Instant>,
     /// One "not connected" error per drained batch.
     not_connected_reported: bool,
+    /// See `Event::Edited`.
+    edited: bool,
     /// Re-read once this passes; each param write pushes it out.
     settle_at: Option<Instant>,
-    /// Consecutive failed polls: tuner, tempo, scene, preset.
-    poll_fails: [u8; 4],
+    /// Consecutive failed polls: tuner, tempo, scene, preset, meters.
+    poll_fails: [u8; 5],
+    /// The output blocks of the preset last read, metered.
+    outputs: Vec<u16>,
+    next_meters: Instant,
     /// Consecutive poll timeouts, any kind.
     silent_polls: u8,
     /// False once the UI dropped the event receiver.
@@ -294,6 +337,11 @@ struct Worker {
 
 /// Poll kind index of the 20 Hz tuner poll.
 const TUNER_POLL: usize = 0;
+const METER_POLL: usize = 4;
+/// Fast polls: their timeouts never count as the unit gone.
+fn is_fast(kind: usize) -> bool {
+    kind == TUNER_POLL || kind == METER_POLL
+}
 
 /// Fold consecutive `SetParam`s for the same `(eid, pid)` (last value wins, first slot kept).
 /// Any other command is a barrier: it may change what a later write means (channel, type).
@@ -353,8 +401,11 @@ impl Worker {
             refresh_at: None,
             refresh_first: None,
             not_connected_reported: false,
+            edited: false,
             settle_at: None,
-            poll_fails: [0; 4],
+            poll_fails: [0; 5],
+            outputs: Vec::new(),
+            next_meters: now,
             silent_polls: 0,
             alive: true,
             last_tempo: None,
@@ -425,6 +476,13 @@ impl Worker {
     }
 
     /// Link errors mean the device is gone; everything else is reported and we stay connected.
+    fn set_edited(&mut self, edited: bool) {
+        if self.edited != edited {
+            self.edited = edited;
+            self.emit(Event::Edited(edited));
+        }
+    }
+
     fn fail(&mut self, e: DriverError) {
         if matches!(e, DriverError::Link(_)) {
             self.drop_device(e.to_string());
@@ -517,7 +575,7 @@ impl Worker {
         self.refresh_at = None;
         self.refresh_first = None;
         self.settle_at = None;
-        self.poll_fails = [0; 4];
+        self.poll_fails = [0; 5];
         self.silent_polls = 0;
         self.last_tempo = None;
         self.last_scene = None;
@@ -709,6 +767,13 @@ impl Worker {
         // ponytail: commands are not read during a dump (worst case 3 x 5 s, about 16 s);
         // check cmd_rx between retries if that hurts.
         if let Some((body, blocks)) = self.with(|d| d.grid()) {
+            self.outputs = body
+                .grid
+                .iter()
+                .map(|c| c.effect_id)
+                .filter(|e| axe3::OUTPUT_EIDS.contains(e))
+                .collect();
+            self.outputs.sort_unstable();
             self.emit(Event::Grid { body, blocks });
         }
     }
@@ -743,7 +808,51 @@ impl Worker {
             }
             _ => {}
         }
+        // Edits to the edit buffer make it differ from the stored preset until a save or a
+        // preset switch. Host writes only: edits on the unit's panel are not seen.
+        let edits = matches!(
+            c,
+            Command::SetParam { .. }
+                | Command::SetBypass { .. }
+                | Command::SetChannel { .. }
+                | Command::SetType { .. }
+                | Command::GridEdit(_)
+                | Command::SetSceneName(..)
+                | Command::SetPresetName(_)
+        );
+        if edits || matches!(c, Command::SelectPreset(_)) {
+            self.set_edited(edits);
+        }
         match c {
+            Command::SavePreset {
+                from,
+                slot,
+                overwrite,
+            } => {
+                if let Some(name) = self.with(|d| d.save_preset(from, slot, overwrite)) {
+                    self.set_edited(false);
+                    let mut renamed = vec![(slot, name)];
+                    if slot != from {
+                        // Go on with the saved copy, so that later edits belong to it.
+                        self.with(|d| match d.preset_ref()? {
+                            (n, _) if n != slot => d.select_preset(slot),
+                            _ => Ok(()),
+                        });
+                        // The list may show an unsaved rename at the slot left behind.
+                        renamed.extend(self.with(|d| d.stored_name(from)).map(|n| (from, n)));
+                    }
+                    if let Some(names) = self.preset_names.as_mut() {
+                        for (i, name) in renamed {
+                            if let Some(old) = names.get_mut(usize::from(i)) {
+                                *old = name;
+                            }
+                        }
+                        let names = names.clone();
+                        self.emit(Event::PresetNames(names));
+                    }
+                }
+                self.request_refresh();
+            }
             Command::ReadDefinitions => {
                 if let Some(fw) = self.firmware
                     && !matches!(self.store, Store::Off)
@@ -754,6 +863,24 @@ impl Worker {
             }
             Command::Refresh => self.request_refresh(),
             Command::LoadPresetNames => self.load_names(),
+            Command::ReadNam(eid) => {
+                let texts = self.with(|d| {
+                    Ok(NAM_PARAMS
+                        .filter(|p| !(8..10).contains(p))
+                        .filter_map(|p| d.value_text(eid, p).ok().map(|t| (p, t)))
+                        .collect())
+                });
+                if let Some(texts) = texts {
+                    self.emit(Event::NamBlock { eid, texts });
+                }
+            }
+            Command::SendNam(frames) => {
+                let sent = self.with(|d| d.send_nam(&frames)).ok_or(());
+                let hex = |f: Vec<u8>| f.iter().map(|b| format!("{b:02x}")).collect();
+                self.emit(Event::NamSent(
+                    sent.map(|r| r.into_iter().map(hex).collect()),
+                ));
+            }
             Command::SetParam { eid, pid, value } => {
                 if self.with(|d| d.set_param(eid, pid, value)).is_some() {
                     // The unit broadcasts nothing after host writes; confirm once the run ends.
@@ -818,6 +945,20 @@ impl Worker {
             Command::TapTempo => {
                 self.with(|d| d.tap_tempo());
             }
+            Command::FcEdit(e) => {
+                // Read back even on failure: a stopped name may be half written.
+                self.with(|d| super::fc::apply(d, &e));
+                if e.changes_layouts() {
+                    let cfg = self.with(super::fc::read).map(Box::new);
+                    self.emit(Event::Fc(cfg));
+                } else if let Some(shown) = self.with(super::fc::read_shown) {
+                    self.emit(Event::FcShown(shown));
+                }
+            }
+            Command::ReadFc => {
+                let cfg = self.with(super::fc::read).map(Box::new);
+                self.emit(Event::Fc(cfg));
+            }
             Command::Tuner(on) => {
                 if self.with(|d| d.tuner_on(on)).is_some() {
                     self.tuner = on;
@@ -850,6 +991,25 @@ impl Worker {
             self.next_tuner = now + self.timing.tuner;
             if let Some(hz) = self.poll_one(TUNER_POLL, "tuner", |d| d.tuner_hz()) {
                 self.emit(Event::TunerHz(hz));
+            }
+        }
+        if !self.outputs.is_empty() && now >= self.next_meters {
+            self.next_meters = now + self.timing.meters;
+            let mut levels = Vec::new();
+            for eid in self.outputs.clone() {
+                let read = |d: &mut Axe3Driver| {
+                    Ok((
+                        d.meter(eid, axe3::OUTPUT_VU_LEFT)?,
+                        d.meter(eid, axe3::OUTPUT_VU_RIGHT)?,
+                    ))
+                };
+                let Some((l, r)) = self.poll_one(METER_POLL, "meter", read) else {
+                    break;
+                };
+                levels.push((eid, axe3::meter_db(l), axe3::meter_db(r)));
+            }
+            if !levels.is_empty() {
+                self.emit(Event::Meters(levels));
             }
         }
         if self.drv.is_some() && now >= self.next_slow {
@@ -901,13 +1061,13 @@ impl Worker {
                 None
             }
             Err(DriverError::Timeout(_))
-                if kind != TUNER_POLL && self.silent_polls + 1 >= self.timing.dead_after =>
+                if !is_fast(kind) && self.silent_polls + 1 >= self.timing.dead_after =>
             {
                 self.drop_device("device not responding".into());
                 None
             }
             Err(e) => {
-                if kind != TUNER_POLL && matches!(e, DriverError::Timeout(_)) {
+                if !is_fast(kind) && matches!(e, DriverError::Timeout(_)) {
                     self.silent_polls += 1;
                 }
                 self.poll_fails[kind] = self.poll_fails[kind].saturating_add(1);

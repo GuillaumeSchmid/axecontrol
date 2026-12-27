@@ -4,6 +4,7 @@ mod catalog_store;
 mod codec;
 mod device;
 mod layout;
+mod tone3000;
 mod ui;
 
 fn main() -> eframe::Result {

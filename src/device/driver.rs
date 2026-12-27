@@ -19,10 +19,17 @@ const IDENTIFY_TIMEOUT: Duration = Duration::from_millis(1500);
 const IDENTIFY_QUIET: Duration = Duration::from_millis(60);
 const FIRMWARE_TIMEOUT: Duration = Duration::from_millis(800);
 const QUERY_TIMEOUT: Duration = Duration::from_millis(1200);
+/// A save took 0.6 s on the owner's unit; leave room for a slower flash write.
+const STORE_TIMEOUT: Duration = Duration::from_secs(3);
 const TUNER_TIMEOUT: Duration = Duration::from_millis(300);
 const DUMP_TIMEOUT: Duration = Duration::from_millis(5000);
 const DUMP_QUIET: Duration = Duration::from_millis(180);
 const DUMP_ATTEMPTS: usize = 3;
+/// Between the frames of a NAM transfer, listening for whatever the unit answers.
+/// ponytail: guessed. Axe-Edit hands the 130 frames to its MIDI layer, which paces them
+/// (`SysExMultiMsgTimer`, interval unknown); tune once a capture shows the real gap.
+const NAM_GAP: Duration = Duration::from_millis(30);
+const NAM_TAIL: Duration = Duration::from_secs(1);
 
 /// Preset slots. Upstream gen3.ts says 1024, but on the owner's Axe-Fx III (fw 33.02) the preset
 /// directory (fn 0x01 sub 0x2A) answers indexes 0..=511 and status 0x05 from 512 on, and Axe-Edit III
@@ -59,6 +66,8 @@ pub enum DriverError {
     InvalidArgument(&'static str),
     #[error("grid edit stopped: {0}")]
     GridRefused(&'static str),
+    #[error("preset not saved: {0}")]
+    SaveRefused(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, DriverError>;
@@ -127,11 +136,19 @@ pub enum GridEdit {
     Move { cell: u8, down: bool },
     /// Cable into `to` from `from`, a cell of the previous column.
     Link { from: u8, to: u8, connect: bool },
-    /// Place the unit's first free block of `type_id` (`axe3::BLOCK_TYPES`, or
-    /// `BLOCK_TYPE_SHUNT`) in `cell`.
-    Insert { cell: u8, type_id: u8 },
+    /// Place a block of `type_id` (`axe3::BLOCK_TYPES`, or `BLOCK_TYPE_SHUNT`) in `cell`:
+    /// instance `eid` (the caller checks that the preset does not use it), else the unit's
+    /// first free one. Axe-Edit III asks for the free one first either way.
+    Insert {
+        cell: u8,
+        type_id: u8,
+        eid: Option<u16>,
+    },
     /// Clear `cell` and its cables.
     Remove { cell: u8 },
+    /// Swap the contents of cells `from` (holding effect `eid`) and `to`, which must not be
+    /// empty: a swap into an empty cell was never seen. The cables stay with the cells.
+    Swap { eid: u16, from: u8, to: u8 },
 }
 
 /// Sees every TX and RX frame (capture).
@@ -290,6 +307,35 @@ impl Axe3Driver {
         Ok(self.link.send(frame)?)
     }
 
+    /// Sends a NAM model transfer (`codec::nam::transfer`: 'T', 128 'U', 'V'), paced by
+    /// `NAM_GAP`, and returns every frame the unit sent meanwhile. The frames are checked
+    /// first (checksums, 16,384 words, footer XOR): a broken transfer is never sent.
+    pub fn send_nam(&mut self, frames: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+        let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        if crate::codec::nam::parse_transfer(&refs).is_none() {
+            return Err(DriverError::InvalidArgument("not a whole NAM transfer"));
+        }
+        let mut replies = Vec::new();
+        for f in frames {
+            self.send(f)?;
+            self.listen(NAM_GAP, &mut replies)?;
+        }
+        self.listen(NAM_TAIL, &mut replies)?;
+        Ok(replies)
+    }
+
+    /// Every frame received until `gap` passes without one.
+    fn listen(&mut self, gap: Duration, out: &mut Vec<Vec<u8>>) -> Result<()> {
+        while let Some(f) = self.link.recv(gap)? {
+            if let Some(t) = self.tap.as_mut() {
+                t(Dir::Rx, &f);
+            }
+            self.saw_broadcast |= axe3::is_state_broadcast(&f);
+            out.push(f);
+        }
+        Ok(())
+    }
+
     /// `(model, (major, minor))`. Falls back to the firmware reply's model byte when the
     /// unit ignores the identify broadcast (registryCore.ts notes USB III units may).
     pub fn identify(&mut self) -> Result<(u8, (u8, u8))> {
@@ -389,9 +435,10 @@ impl Axe3Driver {
         self.set_param(eid, pid, value)
     }
 
+    /// NAM blocks have no catalog family but take the same bypass message as every block.
     pub fn set_bypass(&mut self, eid: u16, bypassed: bool) -> Result<()> {
         check(
-            self.cat.family_for_effect(eid).is_some(),
+            self.cat.family_for_effect(eid).is_some() || axe3::NAM_EIDS.contains(&eid),
             "unknown effect id",
         )?;
         self.send(&axe3::build_set_bypass(eid, bypassed))
@@ -487,7 +534,9 @@ impl Axe3Driver {
         self.send(&axe3::build_tempo_tap())
     }
 
-    fn grid_ask(&mut self, frame: &[u8], sub: u8, what: &'static str) -> Result<u32> {
+    /// One grid request and its reply `c`. Public for `examples/grid_check.rs`, which probes
+    /// frames the app does not send yet.
+    pub fn grid_ask(&mut self, frame: &[u8], sub: u8, what: &'static str) -> Result<u32> {
         self.query(frame, QUERY_TIMEOUT, what, |f| {
             axe3::parse_grid_reply(f, sub)
         })
@@ -497,6 +546,9 @@ impl Axe3Driver {
     fn is_of_type(&self, eid: u16, type_id: u8) -> bool {
         if type_id == axe3::BLOCK_TYPE_SHUNT {
             return eid >= axe3::FIRST_SHUNT_ID;
+        }
+        if type_id == axe3::BLOCK_TYPE_NAM {
+            return axe3::NAM_EIDS.contains(&eid);
         }
         let family = |e| self.cat.family_for_effect(e).map(|(f, _)| f.family.clone());
         axe3::BLOCK_TYPES
@@ -515,7 +567,7 @@ impl Axe3Driver {
             GridEdit::Move { cell, .. }
             | GridEdit::Insert { cell, .. }
             | GridEdit::Remove { cell } => cell,
-            GridEdit::Link { to, .. } => to,
+            GridEdit::Link { to, .. } | GridEdit::Swap { to, .. } => to,
         };
         check(cell < GRID_CELLS, "cell out of range 0..84")?;
         match e {
@@ -536,6 +588,17 @@ impl Axe3Driver {
                 "unknown block type",
             )?,
             GridEdit::Remove { .. } => {}
+            GridEdit::Swap { from, to, .. } => {
+                check(from < GRID_CELLS && from != to, "swap needs two cells")?
+            }
+        }
+        if let GridEdit::Swap { eid, from, to } = e {
+            self.grid_ask(
+                &axe3::build_grid_swap(eid, from, to),
+                axe3::SUB_GRID_SWAP,
+                "block swap",
+            )?;
+            return Ok(());
         }
         if let GridEdit::Link { from, to, connect } = e {
             self.grid_ask(
@@ -573,14 +636,14 @@ impl Axe3Driver {
                     "block remove",
                 )?;
             }
-            GridEdit::Insert { type_id, .. } => {
+            GridEdit::Insert { type_id, eid, .. } => {
                 let free = self.grid_ask(
                     &axe3::build_grid_free_id(type_id),
                     axe3::SUB_GRID_FREE_ID,
                     "free block query",
                 )?;
-                let eid = u16::try_from(free)
-                    .ok()
+                let eid = eid
+                    .or(u16::try_from(free).ok())
                     .filter(|&id| self.is_of_type(id, type_id))
                     .ok_or(DriverError::GridRefused("no free block of that type"))?;
                 self.grid_ask(
@@ -589,7 +652,7 @@ impl Axe3Driver {
                     "block insert",
                 )?;
             }
-            GridEdit::Link { .. } => unreachable!("sent above"),
+            GridEdit::Link { .. } | GridEdit::Swap { .. } => unreachable!("sent above"),
         }
         Ok(())
     }
@@ -600,6 +663,103 @@ impl Axe3Driver {
         } else {
             axe3::build_tuner_page_close()
         })
+    }
+
+    /// Store the edit buffer to preset `n`, overwriting it in the unit's memory. The unit
+    /// answers once the preset is written (0.6 s on fw 33.02, assets/save.mon.pcapng); no
+    /// answer is an error, and the preset may or may not be stored.
+    pub fn store_preset(&mut self, n: u16) -> Result<()> {
+        check(n < PRESET_COUNT, "preset out of range")?;
+        self.query(
+            &axe3::build_store_preset(n),
+            STORE_TIMEOUT,
+            "preset save",
+            |f| axe3::parse_grid_reply(f, axe3::SUB_STORE_PRESET),
+        )?;
+        Ok(())
+    }
+
+    /// Name of the preset stored in slot `n`. Read-only.
+    pub fn stored_name(&mut self, n: u16) -> Result<String> {
+        self.query(
+            &axe3::build_query_preset_name(n),
+            QUERY_TIMEOUT,
+            "preset name query",
+            axe3::parse_preset_name,
+        )?
+        .map(|(_, name)| name)
+        .map_err(|_| DriverError::InvalidArgument("no such preset slot"))
+    }
+
+    /// Store the edit buffer to `slot` and return its name. Nothing is stored when the unit
+    /// has left preset `from` (its edit buffer is another preset's), or when `slot` holds a
+    /// preset and `overwrite` is false.
+    pub fn save_preset(&mut self, from: u16, slot: u16, overwrite: bool) -> Result<String> {
+        let (n, name) = self.preset_ref()?;
+        if n != from {
+            return Err(DriverError::SaveRefused("the unit changed preset"));
+        }
+        if !overwrite && !axe3::is_empty_slot(&self.stored_name(slot)?) {
+            return Err(DriverError::SaveRefused("the slot is not empty"));
+        }
+        self.store_preset(slot)?;
+        Ok(name)
+    }
+
+    /// A parameter's raw value (sub 0x1B): the option index for a list. Read-only.
+    pub fn raw_value(&mut self, block: u16, pid: u16) -> Result<u32> {
+        self.query(
+            &axe3::build_raw_value(block, pid),
+            QUERY_TIMEOUT,
+            "raw value",
+            |f| axe3::parse_raw_value(f, block, pid),
+        )
+    }
+
+    /// Set foot controller parameter `pid` to `value` (an option index, or a character code
+    /// of a name). Only the parameters `fc::is_writable` names, the ones seen written by
+    /// Axe-Edit III. Returns the unit's echo: the new value's position 0..1 and its text.
+    pub fn fc_set(&mut self, pid: u16, value: u16) -> Result<(f32, String)> {
+        if !super::fc::is_writable(pid) {
+            return Err(DriverError::NotWritable {
+                eid: super::fc::BLOCK,
+                pid,
+            });
+        }
+        let block = super::fc::BLOCK;
+        let (c, text) = self.query(
+            &axe3::build_set_param(block, pid, value),
+            QUERY_TIMEOUT,
+            "foot controller write",
+            |f| axe3::parse_text_reply(f, 0x09, block, pid),
+        )?;
+        Ok((f32::from_bits(c), text))
+    }
+
+    /// A parameter's value as display text (sub 0x1A). Read-only.
+    pub fn value_text(&mut self, block: u16, pid: u16) -> Result<String> {
+        Ok(self.value(block, pid)?.1)
+    }
+
+    /// A parameter's position 0..1 in its range and its display text (sub 0x1A). Read-only.
+    pub fn value(&mut self, block: u16, pid: u16) -> Result<(f32, String)> {
+        let (c, text) = self.query(
+            &axe3::build_value_text(block, pid),
+            QUERY_TIMEOUT,
+            "value text",
+            |f| axe3::parse_text_reply(f, axe3::SUB_VALUE_TEXT, block, pid),
+        )?;
+        Ok((f32::from_bits(c), text))
+    }
+
+    /// A block's live meter reading (sub 0x19). Read-only.
+    pub fn meter(&mut self, block: u16, pid: u16) -> Result<f32> {
+        self.query(
+            &axe3::build_meter(block, pid),
+            TUNER_TIMEOUT,
+            "meter poll",
+            |f| axe3::parse_meter(f, block, pid),
+        )
     }
 
     pub fn tuner_hz(&mut self) -> Result<f32> {
@@ -935,6 +1095,8 @@ mod tests {
         let fake = FakeLink::scripted(vec![]);
         driver(&fake).set_bypass(46, true).unwrap();
         assert_eq!(fake.sent(), vec![axe3::build_set_bypass(46, true)]);
+        driver(&fake).set_bypass(206, true).unwrap(); // NAM 1: no catalog family
+        assert_eq!(fake.sent()[1], axe3::build_set_bypass(206, true));
     }
 
     #[test]
@@ -1185,9 +1347,42 @@ mod tests {
             .grid_edit(GridEdit::Insert {
                 cell: 14,
                 type_id: 13,
+                eid: None,
             })
             .unwrap();
         assert_eq!(fake.sent().last(), Some(&axe3::build_grid_insert(71, 13)));
+    }
+
+    #[test]
+    fn grid_insert_places_the_chosen_instance() {
+        // As Axe-Edit III did: the unit offers Delay 2, Delay 3 is placed.
+        let fake = FakeLink::scripted(vec![
+            (axe3::build_grid_select(14), vec![grid_reply(0x30, 0, 14)]),
+            (axe3::build_grid_free_id(13), vec![grid_reply(0x38, 0, 71)]),
+            (
+                axe3::build_grid_insert(72, 13),
+                vec![grid_reply(0x32, 72, 0)],
+            ),
+        ]);
+        driver(&fake)
+            .grid_edit(GridEdit::Insert {
+                cell: 14,
+                type_id: 13,
+                eid: Some(72),
+            })
+            .unwrap();
+        assert_eq!(fake.sent().last(), Some(&axe3::build_grid_insert(72, 13)));
+        // An instance of another type is refused after the free query.
+        let fake = FakeLink::scripted(vec![
+            (axe3::build_grid_select(14), vec![grid_reply(0x30, 0, 14)]),
+            (axe3::build_grid_free_id(13), vec![grid_reply(0x38, 0, 71)]),
+        ]);
+        let r = driver(&fake).grid_edit(GridEdit::Insert {
+            cell: 14,
+            type_id: 13,
+            eid: Some(58),
+        });
+        assert!(matches!(r, Err(DriverError::GridRefused(_))));
     }
 
     #[test]
@@ -1200,6 +1395,7 @@ mod tests {
         let r = driver(&fake).grid_edit(GridEdit::Insert {
             cell: 14,
             type_id: 13,
+            eid: None,
         });
         assert!(matches!(r, Err(DriverError::GridRefused(_))));
         assert_eq!(fake.sent().len(), 2);
@@ -1214,6 +1410,45 @@ mod tests {
         let r = driver(&fake).grid_edit(GridEdit::Remove { cell: 14 });
         assert!(matches!(r, Err(DriverError::GridRefused(_))));
         assert_eq!(fake.sent().len(), 1);
+    }
+
+    #[test]
+    fn a_save_waits_for_the_units_answer() {
+        // assets/save.mon.pcapng: preset 121 saved, answered with c = 59
+        let reply = crate::codec::sysex::build(
+            axe3::MODEL,
+            0x01,
+            &[0x26, 0, 0, 0, 0, 0, 0x3b, 0, 0, 0, 0, 0, 0, 0, 0],
+        );
+        let fake = FakeLink::scripted(vec![(axe3::build_store_preset(121), vec![reply])]);
+        driver(&fake).store_preset(121).unwrap();
+        let silent = FakeLink::scripted(vec![]);
+        assert!(matches!(
+            driver(&silent).store_preset(121),
+            Err(DriverError::Timeout("preset save"))
+        ));
+    }
+
+    #[test]
+    fn grid_swap_needs_no_select() {
+        let fake = FakeLink::scripted(vec![(
+            axe3::build_grid_swap(66, 56, 62),
+            vec![grid_reply(0x7a, 66, 1027)],
+        )]);
+        driver(&fake)
+            .grid_edit(GridEdit::Swap {
+                eid: 66,
+                from: 56,
+                to: 62,
+            })
+            .unwrap();
+        assert_eq!(fake.sent(), vec![axe3::build_grid_swap(66, 56, 62)]);
+        let r = driver(&fake).grid_edit(GridEdit::Swap {
+            eid: 66,
+            from: 56,
+            to: 56,
+        });
+        assert!(matches!(r, Err(DriverError::InvalidArgument(_))));
     }
 
     #[test]
@@ -1259,6 +1494,7 @@ mod tests {
             GridEdit::Insert {
                 cell: 14,
                 type_id: 99,
+                eid: None,
             },
         ] {
             assert!(

@@ -169,6 +169,11 @@ pub fn parse_preset_name(bytes: &[u8]) -> Option<Result<(u16, String), u8>> {
     Some(Ok((decode14(p[6], p[7]), decode_name(&raw[..end]))))
 }
 
+/// The directory name of a slot that holds no preset.
+pub fn is_empty_slot(name: &str) -> bool {
+    matches!(name.trim(), "" | "<EMPTY>")
+}
+
 // ---- patch ----
 
 /// Query the current preset's number and name.
@@ -279,6 +284,110 @@ pub fn parse_get_param(bytes: &[u8]) -> Option<(u16, u16, u16)> {
         .then(|| (decode14(p[2], p[3]), decode14(p[4], p[5]), v.round() as u16))
 }
 
+// ---- value text ----
+// Not upstream: read from Axe-Edit III sessions on fw 33.02 (protocol-analysis.md 4.6; the
+// test frames are from assets/nam.mon.pcapng).
+
+/// A parameter's value as display text: request block and param, everything else 0. The
+/// reply echoes them and carries the text, NUL padded (32 bytes).
+pub const SUB_VALUE_TEXT: u8 = 0x1a;
+
+/// A parameter's raw value (sub 0x1B): the reply's `c` is the value as an integer, the
+/// option's index for a list (protocol-analysis.md 4.7).
+pub const SUB_RAW_VALUE: u8 = 0x1b;
+
+fn read_frame(sub: u8, block: u16, pid: u16) -> Vec<u8> {
+    let mut p = vec![sub, 0];
+    p.extend(e14(block));
+    p.extend(e14(pid));
+    p.extend([0; 9]);
+    frame(FN_PARAMETER_SETGET, &p)
+}
+
+pub fn build_value_text(block: u16, pid: u16) -> Vec<u8> {
+    read_frame(SUB_VALUE_TEXT, block, pid)
+}
+
+pub fn build_raw_value(block: u16, pid: u16) -> Vec<u8> {
+    read_frame(SUB_RAW_VALUE, block, pid)
+}
+
+/// Output block meters, upstream forgefx-midi v0.7.0 `gen3/axe-fx-iii/meters.ts`
+/// (OUTPUT_VUL / OUTPUT_VUR). Output 1..4 are effect ids 42..45.
+pub const OUTPUT_EIDS: std::ops::RangeInclusive<u16> = 42..=45;
+pub const OUTPUT_VU_LEFT: u16 = 16;
+pub const OUTPUT_VU_RIGHT: u16 = 17;
+
+/// Read a block's live meter `pid` (sub 0x19, as the tuner poll). Axe-Edit polls the
+/// compressor's this way on fw 33.02 (assets/grid.mon.pcap).
+pub fn build_meter(block: u16, pid: u16) -> Vec<u8> {
+    read_frame(SUB_STATE_READ, block, pid)
+}
+
+/// The f32 of a meter reply; `None` for another frame or a non-finite value.
+pub fn parse_meter(bytes: &[u8], block: u16, pid: u16) -> Option<f32> {
+    reply_for(bytes, SUB_STATE_READ, block, pid)
+        .map(|r| f32::from_bits(r.1))
+        .filter(|v| v.is_finite())
+}
+
+/// Output meter level in dB from its reading: upstream `telemetry.ts` `meterRmsToDb`
+/// (10·log10 of the RMS energy, clamped to `METER_FLOOR_DB..=METER_CEIL_DB`).
+// ponytail: upstream live-checked this scale on an FM3 only; recheck against Axe-Edit's
+// output meter on the III.
+pub fn meter_db(v: f32) -> f32 {
+    if v > 1e-7 {
+        (10.0 * v.log10()).clamp(METER_FLOOR_DB, METER_CEIL_DB)
+    } else {
+        METER_FLOOR_DB
+    }
+}
+pub const METER_FLOOR_DB: f32 = -40.0;
+pub const METER_CEIL_DB: f32 = 6.0;
+
+/// The payload of a fn 0x01 reply of sub-action `sub` for `block`/`pid`, and its `c`.
+fn reply_for(bytes: &[u8], sub: u8, block: u16, pid: u16) -> Option<(&[u8], u32)> {
+    let p = payload_of(bytes, FN_PARAMETER_SETGET)?;
+    if p.len() < 15
+        || p[..2] != [sub, 0]
+        || decode14(p[2], p[3]) != block
+        || decode14(p[4], p[5]) != pid
+    {
+        return None;
+    }
+    let c = p[6..11].iter().enumerate().fold(0u32, |a, (i, &s)| {
+        a | u32::from(s & 0x7f).wrapping_shl(7 * i as u32)
+    });
+    Some((p, c))
+}
+
+/// `(c, text)` of a reply of sub-action `sub` for `block`/`pid`: a value-text reply, or a
+/// typed-set echo (sub 0x09), whose `c` is the new value's position 0..1 as f32 bits.
+/// Untrusted bytes: anything else, a short frame or bad septets give `None`; non-ASCII
+/// bytes become `?`.
+pub fn parse_text_reply(bytes: &[u8], sub: u8, block: u16, pid: u16) -> Option<(u32, String)> {
+    let (p, c) = reply_for(bytes, sub, block, pid)?;
+    let n = usize::from(decode14(p[13], p[14]));
+    let raw = sysex::unpack_septets_chunked(&p[15..], n)?;
+    let text = raw.split(|&b| b == 0).next().unwrap_or(&[]);
+    let text = text
+        .iter()
+        .map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    Some((c, text))
+}
+
+/// The raw value of a sub 0x1B reply for `block`/`pid`.
+pub fn parse_raw_value(bytes: &[u8], block: u16, pid: u16) -> Option<u32> {
+    reply_for(bytes, SUB_RAW_VALUE, block, pid).map(|r| r.1)
+}
+
 // ---- grid edits ----
 // Not upstream: read from an Axe-Edit III session on fw 33.02 (assets/grid.mon.pcap,
 // protocol-analysis.md 4.20). Every request is answered by a fn 0x01 frame with the same sub.
@@ -296,6 +405,11 @@ pub const SUB_GRID_LINK: u8 = 0x35;
 pub const SUB_GRID_MOVE: u8 = 0x36;
 /// First free effect id of block type `c` (block descriptor byte 48).
 pub const SUB_GRID_FREE_ID: u8 = 0x38;
+/// Swap cells: block = the effect id in the first cell, data = [from cell, to cell, 0], any
+/// distance apart. Input masks stay with the cells, so the cables stay where they are. Sent
+/// without a select. The reply's `c` is the block of the previous grid edit, not of either
+/// cell, so it confirms nothing.
+pub const SUB_GRID_SWAP: u8 = 0x7A;
 
 pub const GRID_MOVE_UP: u32 = 2;
 pub const GRID_MOVE_DOWN: u32 = 3;
@@ -305,8 +419,10 @@ pub const FIRST_SHUNT_ID: u16 = 1024;
 
 /// Block type id (descriptor byte 48) -> first effect id of that type. From the definitions
 /// cache sections (protocol-analysis.md 5.6); only types that sit on the grid. Types 7, 8,
-/// 10-13, 16, 25, 41, 46 and 50 were seen in descriptors, the others matched by typecodes.
-/// Inputs and outputs have one type per instance.
+/// 10-13, 16, 25, 41, 46 and 50 were seen in descriptors, the others matched by typecodes;
+/// 53 and 60 were placed by Axe-Edit III. Inputs and outputs have one type per instance.
+/// Left out, because the catalog has no family for it: type 59, Dynamic Distortion (effect
+/// 202, protocol-analysis.md 4.20). NAM has no family either; `NAM_EIDS` checks it instead.
 pub const BLOCK_TYPES: &[(u8, u16)] = &[
     (7, 46),   // Compressor
     (8, 50),   // Graphic EQ
@@ -351,11 +467,18 @@ pub const BLOCK_TYPES: &[(u8, u16)] = &[
     (48, 44),
     (49, 45),
     (50, 166), // Looper
+    (53, 190), // Scene MIDI (assets/blocks.mon.pcapng)
     (51, 170), // Tone Match
     (52, 174), // RTA
     (54, 191), // Multiplexer
     (55, 195), // IR Player
+    (60, 206), // NAM (assets/nam.mon.pcapng)
 ];
+
+/// NAM block type and its effect ids. 206 is `NAM Player 1` (descriptor, nam.mon.pcapng);
+/// ponytail: 207 for NAM Player 2 is inferred from the two Quick Build boxes, not seen.
+pub const BLOCK_TYPE_NAM: u8 = 60;
+pub const NAM_EIDS: std::ops::RangeInclusive<u16> = 206..=207;
 
 /// 32-bit `c` field: five septets, low first.
 fn c5(v: u32) -> [u8; 5] {
@@ -395,6 +518,19 @@ pub fn build_grid_insert(eid: u16, type_id: u8) -> Vec<u8> {
 
 pub fn build_grid_remove(cell: u8) -> Vec<u8> {
     grid_frame(SUB_GRID_REMOVE, 0, cell.into(), &[])
+}
+
+/// Store the edit buffer to preset `n` (fn 0x01 sub 0x26, the preset number in `c`).
+/// ForgeFX-midi v0.7.0 `buildStorePreset` (gen3/axe-fx-iii/setParam.ts), captured from
+/// Axe-Edit III's own save.
+pub const SUB_STORE_PRESET: u8 = 0x26;
+
+pub fn build_store_preset(n: u16) -> Vec<u8> {
+    grid_frame(SUB_STORE_PRESET, 0, n.into(), &[])
+}
+
+pub fn build_grid_swap(eid: u16, from: u8, to: u8) -> Vec<u8> {
+    grid_frame(SUB_GRID_SWAP, eid, 0, &[from, to, 0])
 }
 
 /// The `c` field of a status-0 reply to grid sub-action `sub`.
@@ -833,6 +969,106 @@ mod tests {
         for (got, want) in cases {
             assert_eq!(got, hex(want));
         }
+    }
+
+    #[test]
+    fn value_text_matches_axe_edit_capture() {
+        // assets/nam.mon.pcapng (2026-12-06): footcontroller (199) param 1944, a layout name.
+        let q = build_value_text(199, 1944);
+        assert_eq!(q, hex("f000017410011a004701180f0000000000000000005ff7"));
+        let reply = hex(
+            "f000017410011a004701180f00000000000000200028112a24323d244d100c200000000000000000\
+             00000000000000000000000000000000000012f7",
+        );
+        assert_eq!(
+            parse_text_reply(&reply, SUB_VALUE_TEXT, 199, 1944)
+                .map(|r| r.1)
+                .as_deref(),
+            Some("PERFORM 1")
+        );
+        assert_eq!(parse_text_reply(&reply, SUB_VALUE_TEXT, 199, 1945), None);
+        assert_eq!(
+            parse_text_reply(&reply[..20], SUB_VALUE_TEXT, 199, 1944),
+            None
+        );
+    }
+
+    #[test]
+    fn fc_reads_and_writes_match_axe_edit_captures() {
+        // nam.mon.pcapng: raw value of FC param 0 (layout 1 switch 1 tap category) = 6, Layout
+        assert_eq!(
+            build_raw_value(199, 0),
+            hex("f000017410011b004701000000000000000000000049f7")
+        );
+        let raw = hex("f000017410011b00470100000600000000000000004ff7");
+        assert_eq!(parse_raw_value(&raw, 199, 0), Some(6));
+        assert_eq!(parse_raw_value(&raw, 199, 1), None);
+        // fcedit.mon.pcapng: layout 8 switch 7 tap category (param 90) set to 3; the echo
+        // says Scene, at 3/13 of the list
+        assert_eq!(
+            build_set_param(199, 90, 3),
+            hex("f00001741001090047015a0000000002040000000007f7")
+        );
+        let echo = hex(
+            "f00001741001090047015a00441d3173030000200029586c56731400000000000000000000000000\
+             00000000000000000000000000000000000015f7",
+        );
+        let (c, text) = parse_text_reply(&echo, 0x09, 199, 90).unwrap();
+        assert_eq!(text, "Scene");
+        assert!((f32::from_bits(c) - 3.0 / 13.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn meter_frames_match_the_hardware_capture() {
+        // assets/grid.mon.pcap: Axe-Edit polling Compressor 1's meters on fw 33.02.
+        assert_eq!(
+            build_meter(46, 25),
+            hex("f0000174100119002e0019000000000000000000003af7")
+        );
+        let reply = hex("f0000174100119002e001900777f7f7b030000000035f7");
+        assert_eq!(
+            parse_meter(&reply, 46, 25),
+            Some(f32::from_bits(0x3f7f_fff7))
+        );
+        assert_eq!(parse_meter(&reply, 46, 28), None, "another param's reply");
+        assert_eq!(meter_db(1.0), 0.0);
+        assert_eq!(meter_db(0.1), -10.0);
+        assert_eq!(meter_db(0.0), METER_FLOOR_DB);
+        assert_eq!(meter_db(100.0), METER_CEIL_DB);
+    }
+
+    #[test]
+    fn store_frame_matches_the_hardware_capture() {
+        // assets/save.mon.pcapng (2026-12-06, fw 33.02): preset 121 saved in place; the unit
+        // answered 0.6 s later with the same sub-action, c = 59
+        assert_eq!(
+            build_store_preset(121),
+            hex("f000017410012600000000007900000000000000004bf7")
+        );
+    }
+
+    #[test]
+    fn store_frame_matches_upstream() {
+        // ForgeFX-midi buildStorePreset: 26 00 00 00 00 00 <pn lo> <pn hi> 00 x 7; 300 = 2 x 128 + 44
+        let f = build_store_preset(300);
+        assert_eq!(
+            &f[5..21],
+            &[1, 0x26, 0, 0, 0, 0, 0, 44, 2, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn grid_swap_matches_axe_edit_capture() {
+        // assets/blocks.mon.pcapng (2026-12-05, fw 33.02): Reverb 1 in cell 56 swapped with
+        // the shunt 1030 one column right (cell 62). The reply's 1027 is the shunt placed by
+        // the edit before.
+        let swap = build_grid_swap(66, 0x38, 0x3e);
+        assert_eq!(
+            swap,
+            hex("f000017410017a00420000000000000000000003001c0f40007cf7")
+        );
+        let reply = hex("f000017410017a004200000003080000000000000027f7");
+        assert_eq!(parse_grid_reply(&reply, SUB_GRID_SWAP), Some(1027));
     }
 
     #[test]

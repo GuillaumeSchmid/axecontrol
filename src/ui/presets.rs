@@ -2,6 +2,7 @@
 
 use super::state::AppState;
 use super::test_id::TestId;
+use crate::codec::axe3::is_empty_slot;
 use crate::device::worker::Command;
 use std::sync::mpsc::Sender;
 
@@ -11,21 +12,62 @@ pub struct PresetsUi {
     search: String,
 }
 
-/// Indexes of the names containing `query`, case-insensitively (all of them for "").
+/// Indexes of the rows ("003 name") containing `query`, case-insensitively (all for "").
 fn matching(names: &[String], query: &str) -> Vec<usize> {
     let q = query.to_lowercase();
     (0..names.len())
-        .filter(|&i| names[i].to_lowercase().contains(&q))
+        .filter(|&i| format!("{i:03} {}", names[i].to_lowercase()).contains(&q))
         .collect()
 }
 
 /// A load that found nothing reads as no load.
-fn has_names(names: Option<&Vec<String>>) -> bool {
+pub(super) fn has_names(names: Option<&Vec<String>>) -> bool {
     names.is_some_and(|n| !n.is_empty())
 }
 
-fn is_empty_slot(name: &str) -> bool {
-    matches!(name.trim(), "" | "<EMPTY>")
+/// The scrolling slot list, filtered by `search`; returns the slot clicked. Rows get the test
+/// id `<id>.<slot>`; `scroll_to` brings a slot of the unfiltered list into view.
+pub(super) fn rows(
+    ui: &mut egui::Ui,
+    names: &[String],
+    search: &str,
+    current: Option<u16>,
+    id: &str,
+    scroll_to: Option<u16>,
+) -> Option<u16> {
+    let rows = matching(names, search);
+    // What a selectable row takes (a button: padded text, at least interact_size.y);
+    // show_rows adds the item spacing itself.
+    let height = ui.spacing().interact_size.y.max(
+        ui.text_style_height(&egui::TextStyle::Monospace) + 2.0 * ui.spacing().button_padding.y,
+    );
+    let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+    if let Some(n) = scroll_to {
+        // a few rows of context above it
+        let row = f32::from(n.saturating_sub(4));
+        area = area.vertical_scroll_offset(row * (height + ui.spacing().item_spacing.y));
+    }
+    let mut clicked = None;
+    // 512 names: lay out only the visible rows.
+    area.show_rows(ui, height, rows.len(), |ui, range| {
+        for &i in &rows[range] {
+            let Ok(n) = u16::try_from(i) else { continue };
+            let name = &names[i];
+            let mut text = egui::RichText::new(format!("{n:03} {name}")).monospace();
+            if is_empty_slot(name) {
+                text = text.weak();
+            }
+            let mut cur = current;
+            if ui
+                .selectable_value(&mut cur, Some(n), text)
+                .test_id(format!("{id}.{n}"))
+                .clicked()
+            {
+                clicked = Some(n);
+            }
+        }
+    });
+    clicked
 }
 
 /// A row click: a user write, so only while `AppState::can_write`. True if it was sent.
@@ -47,7 +89,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut p.search)
-                    .on_hover_text("Filter presets by name")
+                    .on_hover_text("Filter presets by number or name")
                     .test_id("presets.search");
                 let idle = st.is_connected() && st.names_loading.is_none();
                 if ui
@@ -68,40 +110,14 @@ pub fn show(ui: &mut egui::Ui, st: &mut AppState, p: &mut PresetsUi, tx: &Sender
                 }
                 return;
             };
-            let rows = matching(names, &p.search);
-            let current = st.preset.as_ref().map(|(n, _)| usize::from(*n));
+            let current = st.preset.as_ref().map(|(n, _)| *n);
             let writable = st.can_write();
-            // What a selectable row takes (a button: padded text, at least interact_size.y);
-            // show_rows adds the item spacing itself.
-            let height = ui.spacing().interact_size.y.max(
-                ui.text_style_height(&egui::TextStyle::Monospace)
-                    + 2.0 * ui.spacing().button_padding.y,
-            );
-            let mut clicked = None;
-            // 512 names: lay out only the visible rows.
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                ui,
-                height,
-                rows.len(),
-                |ui, range| {
-                    for &n in &rows[range] {
-                        let name = &names[n];
-                        let mut text = egui::RichText::new(format!("{n:03} {name}")).monospace();
-                        if is_empty_slot(name) {
-                            text = text.weak();
-                        }
-                        let mut cur = current;
-                        let r = ui.add_enabled_ui(writable, |ui| {
-                            ui.selectable_value(&mut cur, Some(n), text)
-                                .test_id(format!("presets.row.{n}"))
-                        });
-                        if r.inner.clicked() {
-                            clicked = Some(n);
-                        }
-                    }
-                },
-            );
-            if let Some(n) = clicked.and_then(|n| u16::try_from(n).ok()) {
+            let clicked = ui
+                .add_enabled_ui(writable, |ui| {
+                    rows(ui, names, &p.search, current, "presets.row", None)
+                })
+                .inner;
+            if let Some(n) = clicked {
                 select(st, n, tx);
             }
         });
@@ -121,6 +137,7 @@ mod tests {
         assert_eq!(matching(&names, ""), [0, 1, 2, 3]);
         assert_eq!(matching(&names, "bzerk"), [0, 3]);
         assert_eq!(matching(&names, "L B"), [1]);
+        assert_eq!(matching(&names, "002"), [2]);
         assert!(matching(&names, "nope").is_empty());
     }
 

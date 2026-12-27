@@ -29,6 +29,16 @@ pub struct AppState {
     pub scene: u8,
     pub tempo: u16,
     pub tuner_hz: Option<f32>,
+    /// Output block levels in dB, `Event::Meters`: (effect id, left, right).
+    pub meters: Vec<(u16, f32, f32)>,
+    /// A NAM transfer is on its way to the unit.
+    pub nam_sending: bool,
+    /// The last NAM transfer: the unit's frames meanwhile (hex), or `Err` when it stopped.
+    pub nam_sent: Option<Result<Vec<String>, ()>>,
+    /// The selected NAM block's values (`Event::NamBlock`), and the block last asked for:
+    /// `None` again after a re-read of the preset, so they are read anew.
+    pub nam_block: Option<(u16, Vec<(u16, String)>)>,
+    pub nam_asked: Option<u16>,
     /// The tuner window is open (and the unit's tuner page asked for).
     pub tuner_on: bool,
     /// Blocks whose params are stale until the next `Event::Grid` (a type change was sent).
@@ -39,6 +49,14 @@ pub struct AppState {
     pub selected_cell: Option<(u8, u8)>,
     /// Route mode: the plug a cable starts from (`grid::click_plug`).
     pub route: Option<super::grid::Plug>,
+    /// The block palette replaces the block panel (a right click on the grid opens it).
+    pub palette: bool,
+    /// Foot controller mode and the layouts read for it.
+    pub fc: super::fc::FcState,
+    /// This app changed the edit buffer since the preset was loaded or saved.
+    pub edited: bool,
+    /// The save dialog, while open.
+    pub save: Option<super::save::SaveDialog>,
     pub frames: VecDeque<(Dir, Instant, Vec<u8>)>,
     pub last_error: Option<String>,
     /// Raw per (eid, channel, pid) as last read from the device; only `Event::Grid` fills it.
@@ -63,11 +81,20 @@ impl Default for AppState {
             scene: 0,
             tempo: 0,
             tuner_hz: None,
+            meters: Vec::new(),
+            nam_sending: false,
+            nam_sent: None,
+            nam_block: None,
+            nam_asked: None,
             tuner_on: false,
             stale: BTreeSet::new(),
             selected: None,
             selected_cell: None,
             route: None,
+            palette: false,
+            fc: Default::default(),
+            edited: false,
+            save: None,
             frames: VecDeque::new(),
             last_error: None,
             last_read: BTreeMap::new(),
@@ -255,14 +282,42 @@ impl AppState {
             }
             // The last grid stays on screen so the layout survives a cable pull.
             Event::Disconnected(why) => {
+                self.meters.clear();
+                self.nam_sending = false;
+                self.nam_block = None;
+                self.nam_asked = None;
                 self.connection = ConnState::Disconnected(why);
                 self.tuner_closed(); // the worker dropped it
                 self.walk = None;
                 self.walk_blocked = None;
                 self.names_loading = None;
+                self.fc.loading = false;
+                self.edited = false;
+            }
+            Event::Edited(e) => self.edited = e,
+            Event::FcShown(shown) => {
+                if let Some(c) = self.fc.config.as_mut() {
+                    c.shown = shown;
+                }
+            }
+            Event::Fc(cfg) => {
+                self.fc.loading = false;
+                if let Some(c) = cfg {
+                    // The first read opens on the layout the FC shows.
+                    if self.fc.config.is_none()
+                        && let Some(sh) = &c.shown
+                    {
+                        self.fc.layout = sh.layout;
+                    }
+                    self.fc.config = Some(*c);
+                }
             }
             Event::Preset { number, name } => self.preset = Some((number, name)),
             Event::Grid { body, blocks } => {
+                self.nam_asked = None; // the preset may now hold another model
+                // Outputs gone from the grid stop being metered.
+                self.meters
+                    .retain(|m| body.grid.iter().any(|c| c.effect_id == m.0));
                 self.last_read = blocks
                     .iter()
                     .flat_map(|b| {
@@ -278,6 +333,13 @@ impl AppState {
             Event::Scene(s) => self.scene = s,
             Event::Tempo(t) => self.tempo = t,
             Event::TunerHz(hz) => self.tuner_hz = Some(hz),
+            Event::Meters(m) => self.meters = m,
+            Event::NamBlock { eid, texts } => self.nam_block = Some((eid, texts)),
+            Event::NamSent(r) => {
+                self.nam_asked = None; // an audition or install may change what it holds
+                self.nam_sending = false;
+                self.nam_sent = Some(r);
+            }
             Event::ParamAck { .. } => {}
             Event::Error(e) => {
                 // The load runs alone on the worker, so an error during it is its failure.

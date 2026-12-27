@@ -1,6 +1,7 @@
 pub mod axe3;
 pub mod block_params;
 pub mod body;
+pub mod nam;
 pub mod preset;
 pub mod sysex;
 

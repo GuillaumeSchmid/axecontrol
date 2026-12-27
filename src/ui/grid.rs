@@ -8,6 +8,14 @@
 //! the two; a click on a plug already cabled to it (drawn red) removes that cable. A cable
 //! that skips columns is routed along the output's row through shunts placed in its empty
 //! cells.
+//!
+//! Dragging a block onto another block or a shunt, at any distance, swaps the two; the
+//! cables stay with the cells. Into an empty cell a block only moves up or down its column,
+//! with the unit's one-row moves, which carry its cables along; a swap into an empty cell was
+//! never seen. Row and column handles move a whole row or column, the ones between shifting
+//! by one: rows by one-row moves (blocks of a column cannot pass each other), columns by
+//! swaps (every row must pair two occupied or two empty cells). Palette blocks dropped on
+//! the grid fill a cell or replace what is there (`palette.rs`).
 
 use super::state::AppState;
 use super::test_id::TestId;
@@ -19,7 +27,7 @@ use crate::device::worker::{Command, GridEdit};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use std::sync::mpsc::Sender;
 
-const ROWS: usize = 6;
+pub(super) const ROWS: usize = 6;
 const COLS: usize = 14;
 const GAP_X: f32 = 26.0; // room for cables
 const GAP_Y: f32 = 10.0;
@@ -30,6 +38,222 @@ const EDGE: Color32 = Color32::from_rgb(0x4a, 0x55, 0x64);
 const UNPLUG: Color32 = Color32::from_rgb(0xe5, 0x3e, 0x3e);
 const PLUG_R: f32 = 4.0;
 const BYPASSED_BG: Color32 = Color32::from_rgb(0x26, 0x28, 0x2b);
+
+/// What is being dragged (egui drag-and-drop payload).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    /// The block in `(row, col)`.
+    Block(u8, u8),
+    /// A whole row, by its handle.
+    Row(u8),
+    /// A whole column, by its handle.
+    Col(u8),
+    /// A block from the palette: instance `eid` of block type `type_id`.
+    New { eid: u16, type_id: u8 },
+}
+
+const HANDLE_W: f32 = 18.0;
+
+/// `(row, col)`.
+type Cell = (u8, u8);
+
+/// The one-row moves that take each block of `targets` (`(row, col)` to `(row, col)`) to its
+/// target, only ever into an empty cell. `None` when a target is in another column, off the
+/// grid, or out of reach (blocks of a column keep their order). Moves stay inside a column,
+/// where the unit keeps the cables.
+pub fn plan_moves(body: &PresetBody, targets: &[(Cell, Cell)]) -> Option<Vec<GridEdit>> {
+    if targets
+        .iter()
+        .any(|&((_, c0), (r1, c1))| c0 != c1 || usize::from(r1) >= ROWS)
+    {
+        return None;
+    }
+    let mut taken: Vec<Cell> = body.grid.iter().map(|g| (g.row, g.col)).collect();
+    let mut at: Vec<Cell> = targets.iter().map(|t| t.0).collect();
+    let mut edits = Vec::new();
+    loop {
+        let mut moved = false;
+        for (i, &(_, (row, _))) in targets.iter().enumerate() {
+            let (r, c) = at[i];
+            if r == row {
+                continue;
+            }
+            let down = row > r;
+            let next = (if down { r + 1 } else { r - 1 }, c);
+            if taken.contains(&next) {
+                continue;
+            }
+            edits.push(GridEdit::Move {
+                cell: cell_index(r, c),
+                down,
+            });
+            taken.retain(|&t| t != (r, c));
+            taken.push(next);
+            at[i] = next;
+            moved = true;
+        }
+        if !moved {
+            break;
+        }
+    }
+    targets
+        .iter()
+        .zip(&at)
+        .all(|(t, &a)| t.1 == a)
+        .then_some(edits)
+}
+
+/// The moves for dropping `drag` on cell `(row, col)`, or `None` if it cannot land there or
+/// would not move.
+pub fn drop_edits(body: &PresetBody, drag: Drag, row: u8, col: u8) -> Option<Vec<GridEdit>> {
+    let targets: Vec<_> = match drag {
+        Drag::New { eid, type_id } => return place(body, eid, type_id, row, col),
+        Drag::Col(from) => return column_edits(body, from, col).filter(|e| !e.is_empty()),
+        // Onto a block or shunt: the two swap. Into an empty cell: down or up the column.
+        Drag::Block(r, c) => match (cell_at(body, r, c), cell_at(body, row, col)) {
+            (Some(a), Some(b)) if a != b => {
+                return Some(vec![GridEdit::Swap {
+                    eid: a.effect_id,
+                    from: cell_index(r, c),
+                    to: cell_index(row, col),
+                }]);
+            }
+            (Some(a), None) if c != col => return slide(body, a, row, col),
+            _ => vec![((r, c), (row, col))],
+        },
+        Drag::Row(from) => {
+            let (lo, hi) = (from.min(row), from.max(row));
+            body.grid
+                .iter()
+                .filter(|g| (lo..=hi).contains(&g.row))
+                .map(|g| {
+                    let to = if g.row == from {
+                        row
+                    } else if from < row {
+                        g.row - 1
+                    } else {
+                        g.row + 1
+                    };
+                    ((g.row, g.col), (to, g.col))
+                })
+                .collect()
+        }
+    };
+    plan_moves(body, &targets).filter(|e| !e.is_empty())
+}
+
+/// Block `a` dropped into the empty cell `(row, col)` of another column. Built from edits
+/// seen on the unit (a 0x7A into an empty cell or a sideways 0x36 never were): a shunt is
+/// placed in the target and swapped with the block, so the shunt left behind keeps the
+/// block's cables. Strict left to right order: a block fed from the left cannot move left,
+/// one feeding the right cannot move right, so one cabled on both sides stays in its
+/// column. Moving right, the shunt left behind is routed to the block; moving left, the
+/// block to the shunt (`route`, through empty cells or shunts only, else `None`). An
+/// uncabled block leaves nothing behind.
+fn slide(body: &PresetBody, a: &GridCell, row: u8, col: u8) -> Option<Vec<GridEdit>> {
+    let (r, c) = (a.row, a.col);
+    let fed = !a.from_rows.is_empty();
+    let feeds = !cabled(
+        body,
+        Plug {
+            row: r,
+            col: c,
+            out: true,
+        },
+    )
+    .is_empty();
+    if (fed && col < c) || (feeds && col > c) {
+        return None;
+    }
+    let (old, new) = (cell_index(r, c), cell_index(row, col));
+    let mut edits = vec![
+        GridEdit::Insert {
+            cell: new,
+            type_id: axe3::BLOCK_TYPE_SHUNT,
+            eid: None,
+        },
+        GridEdit::Swap {
+            eid: a.effect_id,
+            from: old,
+            to: new,
+        },
+    ];
+    if !fed && !feeds {
+        edits.push(GridEdit::Remove { cell: old });
+        return Some(edits);
+    }
+    // The grid after the swap: the block uncabled at its target, a shunt in its place.
+    let mut after = body.clone();
+    for g in &mut after.grid {
+        if (g.row, g.col) == (r, c) {
+            g.is_shunt = true;
+        }
+    }
+    after.grid.push(GridCell {
+        row,
+        col,
+        from_rows: vec![],
+        is_shunt: false,
+        ..a.clone()
+    });
+    let plug = |row, col, out| Plug { row, col, out };
+    let (from, to) = if fed {
+        (plug(r, c, true), plug(row, col, false))
+    } else {
+        (plug(row, col, true), plug(r, c, false))
+    };
+    edits.extend(route(&after, from, to)?);
+    Some(edits)
+}
+
+/// The edit that puts instance `eid` in cell `(row, col)`. The cell may be empty or hold a
+/// shunt or another block, which the new one replaces with its cables (as Axe-Edit III does,
+/// assets/blocks.mon.pcapng). `None` if the preset already uses `eid`.
+fn place(body: &PresetBody, eid: u16, type_id: u8, row: u8, col: u8) -> Option<Vec<GridEdit>> {
+    if body.grid.iter().any(|g| g.effect_id == eid) {
+        return None;
+    }
+    Some(vec![GridEdit::Insert {
+        cell: cell_index(row, col),
+        type_id,
+        eid: Some(eid),
+    }])
+}
+
+/// Column `from` moved to `to`, the columns between shifting by one: a run of neighbour
+/// column swaps, each a swap per row. The cables stay with the cells, so the chain keeps
+/// its shape and the blocks change places along it. `None` if a row pairs a block or shunt
+/// with an empty cell: a swap into an empty cell was never seen.
+fn column_edits(body: &PresetBody, from: u8, to: u8) -> Option<Vec<GridEdit>> {
+    let mut eids: Vec<Option<u16>> = (0..ROWS * COLS).map(|_| None).collect();
+    for g in &body.grid {
+        eids[usize::from(cell_index(g.row, g.col))] = Some(g.effect_id);
+    }
+    let path: Vec<(u8, u8)> = if from < to {
+        (from..to).map(|c| (c, c + 1)).collect()
+    } else {
+        (to..from).rev().map(|c| (c + 1, c)).collect()
+    };
+    let mut edits = Vec::new();
+    for (a, b) in path {
+        for row in 0..ROWS as u8 {
+            let (ca, cb) = (cell_index(row, a), cell_index(row, b));
+            match (eids[usize::from(ca)], eids[usize::from(cb)]) {
+                (None, None) => {}
+                (Some(eid), Some(_)) => {
+                    edits.push(GridEdit::Swap {
+                        eid,
+                        from: ca,
+                        to: cb,
+                    });
+                    eids.swap(usize::from(ca), usize::from(cb));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(edits)
+}
 
 /// One side of an occupied cell: `out` is the right side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +331,7 @@ pub fn route(body: &PresetBody, a: Plug, b: Plug) -> Option<Vec<GridEdit>> {
             None => edits.push(GridEdit::Insert {
                 cell: cell_index(from.row, col),
                 type_id: axe3::BLOCK_TYPE_SHUNT,
+                eid: None,
             }),
             Some(c) if c.is_shunt => {}
             Some(_) => return None,
@@ -154,10 +379,14 @@ pub enum Pick {
     /// Bypass or engage it (and select it).
     Bypass(u16),
     Plug(Plug),
+    /// `drag` dropped on cell `(row, col)`.
+    Drop(Drag, u8, u8),
+    /// Right click on cell `(row, col)`: open the block palette.
+    Palette(u8, u8),
 }
 
 /// Stripe colour by the kind of effect, so the chain reads at a glance.
-fn tint(family: &str) -> Color32 {
+pub fn tint(family: &str) -> Color32 {
     let rgb = |r, g, b| Color32::from_rgb(r, g, b);
     match family {
         "DISTORT" | "FUZZ" | "DYNDIST" => AMBER,
@@ -203,13 +432,15 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
     };
     let avail = ui.available_width();
     // Below 64 px the block names overflow their cells; the caller scrolls instead.
-    let cw = ((avail - GAP_X * (COLS as f32 - 1.0)) / COLS as f32).clamp(64.0, 110.0);
+    let cw = ((avail - HANDLE_W - GAP_X * (COLS as f32 - 1.0)) / COLS as f32).clamp(64.0, 110.0);
     let ch = (cw * 0.62).clamp(30.0, 64.0);
     let size = Vec2::new(
-        cw * COLS as f32 + GAP_X * (COLS as f32 - 1.0),
-        ch * ROWS as f32 + GAP_Y * (ROWS as f32 - 1.0),
+        HANDLE_W + cw * COLS as f32 + GAP_X * (COLS as f32 - 1.0),
+        HANDLE_W + ch * ROWS as f32 + GAP_Y * (ROWS as f32 - 1.0),
     );
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    // row handles on the left, column handles on top
+    let area = Rect::from_min_max(area.min + Vec2::splat(HANDLE_W), area.max);
     let rect_of = |row: usize, col: usize| {
         Rect::from_min_size(
             area.min + Vec2::new(col as f32 * (cw + GAP_X), row as f32 * (ch + GAP_Y)),
@@ -260,6 +491,76 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
     }
 
     let mut clicked = None;
+    let mut hover = None;
+    // Handles: drag sources, and drop targets for their own kind (rows on rows).
+    let rows = (0..ROWS as u8).map(|row| {
+        let r = rect_of(usize::from(row), 0);
+        let at = Rect::from_min_size(
+            Pos2::new(r.left() - HANDLE_W, r.top()),
+            Vec2::new(HANDLE_W - 4.0, r.height()),
+        );
+        (
+            Drag::Row(row),
+            at,
+            format!("grid.row.{row}"),
+            "Drag to move the row",
+        )
+    });
+    let cols = (0..COLS as u8).map(|col| {
+        let r = rect_of(0, usize::from(col));
+        let at = Rect::from_min_size(
+            Pos2::new(r.left(), r.top() - HANDLE_W),
+            Vec2::new(r.width(), HANDLE_W - 4.0),
+        );
+        (
+            Drag::Col(col),
+            at,
+            format!("grid.col.{col}"),
+            "Drag to move the column",
+        )
+    });
+    for (drag, handle, id, tip) in rows.chain(cols) {
+        let sense = if st.can_write() {
+            Sense::drag()
+        } else {
+            Sense::hover()
+        };
+        let resp = ui
+            .interact(handle, ui.scope_id().with(&id), sense)
+            .on_hover_text(tip)
+            .test_id(id);
+        resp.dnd_set_drag_payload(drag);
+        let (row, col) = match drag {
+            Drag::Row(r) => (r, 0),
+            Drag::Col(c) => (0, c),
+            _ => unreachable!("handles carry rows and columns"),
+        };
+        let held = resp.dnd_hover_payload::<Drag>().as_deref().copied();
+        if let Some(d @ (Drag::Row(_) | Drag::Col(_))) = held
+            && std::mem::discriminant(&d) == std::mem::discriminant(&drag)
+        {
+            hover = Some((d, row, col));
+            if resp.dnd_release_payload::<Drag>().is_some() {
+                clicked = Some(Pick::Drop(d, row, col));
+            }
+        }
+        let dots = if resp.hovered() || resp.dragged() {
+            ACCENT
+        } else {
+            EDGE
+        };
+        let c = handle.center();
+        for a in [-5.0, 0.0, 5.0] {
+            for b in [-2.5, 2.5] {
+                let (x, y) = if matches!(drag, Drag::Row(_)) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                painter.circle_filled(Pos2::new(c.x + x, c.y + y), 1.5, dots);
+            }
+        }
+    }
     for (row, col) in (0..ROWS as u8).flat_map(|r| (0..COLS as u8).map(move |c| (r, c))) {
         let r = rect_of(usize::from(row), usize::from(col));
         let cell = cell_at(body, row, col);
@@ -268,9 +569,23 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
             Some(_) => format!("grid.cell.{row}.{col}"),
             None => format!("grid.empty.{row}.{col}"),
         };
+        let sense = if cell.is_some() && st.can_write() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
         let resp = ui
-            .interact(r, ui.scope_id().with((row, col)), Sense::click())
+            .interact(r, ui.scope_id().with((row, col)), sense)
             .test_id(id);
+        if cell.is_some() {
+            resp.dnd_set_drag_payload(Drag::Block(row, col));
+        }
+        if let Some(d) = resp.dnd_hover_payload::<Drag>() {
+            hover = Some((*d, row, col));
+        }
+        if let Some(d) = resp.dnd_release_payload::<Drag>() {
+            clicked = Some(Pick::Drop(*d, row, col));
+        }
         let selected = st.selected_cell == Some((row, col));
         match cell {
             Some(c) if !c.is_shunt => paint_block(&painter, r, c, st, resp.hovered()),
@@ -289,6 +604,7 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
                 clicked = Some(Pick::Bypass(c.effect_id))
             }
             _ if resp.clicked() => clicked = Some(Pick::Select(row, col)),
+            _ if resp.secondary_clicked() => clicked = Some(Pick::Palette(row, col)),
             _ => {}
         }
     }
@@ -331,10 +647,60 @@ pub fn show(ui: &mut Ui, st: &AppState) -> Option<Pick> {
             }
         }
     }
+    // Where a drag would land: accent if it can, red if not.
+    if let Some((d, row, col)) = hover {
+        let ok = drop_edits(body, d, row, col).is_some();
+        let target = match d {
+            Drag::Block(..) | Drag::New { .. } => rect_of(usize::from(row), usize::from(col)),
+            // the handle included
+            Drag::Row(_) => rect_of(usize::from(row), 0)
+                .union(rect_of(usize::from(row), COLS - 1))
+                .with_min_x(area.min.x - HANDLE_W),
+            Drag::Col(_) => rect_of(0, usize::from(col))
+                .union(rect_of(ROWS - 1, usize::from(col)))
+                .with_min_y(area.min.y - HANDLE_W),
+        };
+        let edge = if ok { ACCENT } else { UNPLUG };
+        painter.rect_stroke(
+            target.expand(3.0),
+            8.0,
+            Stroke::new(2.0, edge),
+            egui::StrokeKind::Outside,
+        );
+    }
+    // The dragged thing follows the pointer.
+    if let (Some(d), Some(pos)) = (
+        egui::DragAndDrop::payload::<Drag>(ui.ctx()),
+        ui.ctx().pointer_latest_pos(),
+    ) {
+        let label = match *d {
+            Drag::Block(r, c) => cell_at(body, r, c).map_or(String::new(), |g| g.name.clone()),
+            Drag::Row(r) => format!("Row {}", r + 1),
+            Drag::Col(c) => format!("Column {}", c + 1),
+            Drag::New { eid, .. } => catalog::current()
+                .family_for_effect(eid)
+                .map_or(String::new(), |(f, i)| format!("{} {i}", f.name)),
+        };
+        let fg = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            ui.scope_id().with("grid_drag"),
+        ));
+        let name = fg.layout_no_wrap(label, FontId::proportional(12.0), Color32::from_gray(225));
+        let at = Rect::from_min_size(pos + Vec2::new(12.0, 8.0), name.size())
+            .expand2(Vec2::new(6.0, 3.0));
+        fg.rect(
+            at,
+            4.0,
+            CELL_BG.gamma_multiply(0.9),
+            Stroke::new(1.0, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        fg.galley(at.min + Vec2::new(6.0, 3.0), name, Color32::from_gray(225));
+    }
     clicked
 }
 
-fn cell_at(body: &PresetBody, row: u8, col: u8) -> Option<&GridCell> {
+pub(super) fn cell_at(body: &PresetBody, row: u8, col: u8) -> Option<&GridCell> {
     body.grid.iter().find(|g| (g.row, g.col) == (row, col))
 }
 
@@ -419,7 +785,11 @@ pub fn edit_bar(ui: &mut Ui, st: &mut AppState, cat: &Catalog, tx: &Sender<Comma
                     })
                     .test_id("grid.edit.add");
                 if let Some(&(type_id, _)) = types.get(pick) {
-                    edit = Some(GridEdit::Insert { cell, type_id });
+                    edit = Some(GridEdit::Insert {
+                        cell,
+                        type_id,
+                        eid: None,
+                    });
                 }
             }
         });
@@ -502,7 +872,7 @@ fn paint_block(p: &egui::Painter, r: Rect, c: &GridCell, st: &AppState, hovered:
 
 #[cfg(test)]
 mod tests {
-    use super::{Plug, cabled, click_plug, neighbour, route};
+    use super::{Drag, Plug, cabled, click_plug, drop_edits, neighbour, route};
     use crate::codec::axe3::BLOCK_TYPE_SHUNT;
     use crate::codec::body::{GridCell, PresetBody};
     use crate::device::worker::GridEdit;
@@ -612,7 +982,8 @@ mod tests {
             Some(vec![
                 GridEdit::Insert {
                     cell: 2 * 6 + 1,
-                    type_id: BLOCK_TYPE_SHUNT
+                    type_id: BLOCK_TYPE_SHUNT,
+                    eid: None
                 },
                 link((1, 1), (1, 2), true),
                 link((1, 2), (1, 3), true),
@@ -649,5 +1020,198 @@ mod tests {
         assert_eq!(st.route, Some(plug(1, 1, true)));
         assert_eq!(click_plug(&mut st, plug(1, 1, true)), None);
         assert_eq!(st.route, None);
+    }
+
+    #[test]
+    fn blocks_slide_sideways_in_left_to_right_order() {
+        let ix = |r: u8, c: u8| c * 6 + r;
+        let shunt = |r, c| GridEdit::Insert {
+            cell: ix(r, c),
+            type_id: BLOCK_TYPE_SHUNT,
+            eid: None,
+        };
+        let swap = |eid, from: (u8, u8), to: (u8, u8)| GridEdit::Swap {
+            eid,
+            from: ix(from.0, from.1),
+            to: ix(to.0, to.1),
+        };
+        let b = body();
+        // Amp (1,1), fed by the input: right is fine, the shunt left behind feeds it.
+        assert_eq!(
+            drop_edits(&b, Drag::Block(1, 1), 1, 2),
+            Some(vec![
+                shunt(1, 2),
+                swap(58, (1, 1), (1, 2)),
+                link((1, 1), (1, 2), true)
+            ])
+        );
+        // Two columns on, another row: bridged with a shunt along the amp's row.
+        assert_eq!(
+            drop_edits(&b, Drag::Block(1, 1), 0, 3),
+            Some(vec![
+                shunt(0, 3),
+                swap(58, (1, 1), (0, 3)),
+                shunt(1, 2),
+                link((1, 1), (1, 2), true),
+                link((1, 2), (0, 3), true)
+            ])
+        );
+        // Past the cab: (1,4) blocks the bridge along row 1.
+        assert_eq!(drop_edits(&b, Drag::Block(1, 1), 1, 5), None);
+        // Left would put it before its input.
+        assert_eq!(drop_edits(&b, Drag::Block(1, 1), 0, 0), None);
+        // The unwired drive goes anywhere empty and leaves nothing behind.
+        assert_eq!(
+            drop_edits(&b, Drag::Block(2, 2), 4, 0),
+            Some(vec![
+                shunt(4, 0),
+                swap(50, (2, 2), (4, 0)),
+                GridEdit::Remove { cell: ix(2, 2) }
+            ])
+        );
+        // A block feeding the right moves left only.
+        let mut fed = body();
+        fed.grid[3].from_rows = vec![2]; // the comp (2,1) now feeds the drive (2,2)
+        assert_eq!(drop_edits(&fed, Drag::Block(2, 1), 3, 2), None);
+        assert_eq!(
+            drop_edits(&fed, Drag::Block(2, 1), 3, 0),
+            Some(vec![
+                shunt(3, 0),
+                swap(46, (2, 1), (3, 0)),
+                link((3, 0), (2, 1), true)
+            ])
+        );
+    }
+
+    fn mv(row: u8, col: u8, down: bool) -> GridEdit {
+        GridEdit::Move {
+            cell: col * 6 + row,
+            down,
+        }
+    }
+
+    #[test]
+    fn blocks_drag_up_and_down_their_column_through_empty_cells() {
+        let b = body();
+        let drop = |from, row, col| drop_edits(&b, Drag::Block(1, from), row, col);
+        assert_eq!(drop(1, 0, 1), Some(vec![mv(1, 1, false)])); // amp up
+        assert_eq!(drop(1, 3, 1), None); // past the comp below it
+        assert_eq!(drop(1, 1, 1), None); // onto itself
+        assert_eq!(
+            drop_edits(&b, Drag::Block(2, 1), 5, 1),
+            Some(vec![mv(2, 1, true), mv(3, 1, true), mv(4, 1, true)])
+        );
+    }
+
+    #[test]
+    fn rows_drag_to_another_row_when_no_block_passes_another() {
+        let b = body();
+        // row 2 (comp, drive) to row 4: rows 3 and 4 are empty
+        assert_eq!(
+            drop_edits(&b, Drag::Row(2), 4, 7),
+            Some(vec![
+                mv(2, 1, true),
+                mv(2, 2, true),
+                mv(3, 1, true),
+                mv(3, 2, true)
+            ])
+        );
+        // row 1 to row 0: row 0 shifts down, and it is empty
+        assert_eq!(drop_edits(&b, Drag::Row(1), 0, 0).map(|e| e.len()), Some(4));
+        // row 1 to row 2: the amp and the comp would have to cross
+        assert_eq!(drop_edits(&b, Drag::Row(1), 2, 0), None);
+        assert_eq!(drop_edits(&b, Drag::Row(3), 3, 0), None);
+    }
+
+    #[test]
+    fn palette_blocks_fill_cells_and_replace_shunts_and_blocks() {
+        let b = body();
+        let delay = |row, col| {
+            drop_edits(
+                &b,
+                Drag::New {
+                    eid: 70,
+                    type_id: 13,
+                },
+                row,
+                col,
+            )
+        };
+        let insert = |row: u8, col: u8| GridEdit::Insert {
+            cell: col * 6 + row,
+            type_id: 13,
+            eid: Some(70),
+        };
+        assert_eq!(delay(1, 2), Some(vec![insert(1, 2)])); // empty
+        // a shunt or a block: replaced, its cables kept by the unit
+        assert_eq!(delay(1, 3), Some(vec![insert(1, 3)]));
+        assert_eq!(delay(1, 1), Some(vec![insert(1, 1)]));
+        // an instance the preset uses
+        assert_eq!(
+            drop_edits(
+                &b,
+                Drag::New {
+                    eid: 58,
+                    type_id: 10
+                },
+                0,
+                5
+            ),
+            None
+        );
+    }
+
+    fn swap(eid: u16, from: (u8, u8), to: (u8, u8)) -> GridEdit {
+        let ix = |(r, c): (u8, u8)| c * 6 + r;
+        GridEdit::Swap {
+            eid,
+            from: ix(from),
+            to: ix(to),
+        }
+    }
+
+    #[test]
+    fn blocks_dropped_on_blocks_or_shunts_swap_at_any_distance() {
+        let b = body();
+        let drop = |row, col| drop_edits(&b, Drag::Block(1, 1), row, col);
+        assert_eq!(drop(2, 1), Some(vec![swap(58, (1, 1), (2, 1))])); // the comp below
+        assert_eq!(drop(1, 4), Some(vec![swap(58, (1, 1), (1, 4))])); // the cab, 3 columns on
+        assert_eq!(drop(1, 3), Some(vec![swap(58, (1, 1), (1, 3))])); // a shunt
+    }
+
+    #[test]
+    fn columns_move_by_swaps_when_every_row_pairs_like_with_like() {
+        let b = body();
+        let col = |from, to| drop_edits(&b, Drag::Col(from), 0, to);
+        // shunt (col 3) and cab (col 4) share row 1; the other rows are empty in both
+        assert_eq!(col(3, 4), Some(vec![swap(1025, (1, 3), (1, 4))]));
+        assert_eq!(col(4, 3), Some(vec![swap(62, (1, 4), (1, 3))]));
+        // the amp would swap with an empty cell
+        assert_eq!(col(1, 2), None);
+        assert_eq!(col(3, 3), None);
+    }
+
+    #[test]
+    fn a_column_moved_far_shifts_the_ones_between() {
+        // a full row 0: A B C D in columns 0..3
+        let b = PresetBody {
+            scene_names: vec![],
+            grid: (0..4)
+                .map(|c| wired(100 + u16::from(c), 0, c, &[]))
+                .collect(),
+            blocks: vec![],
+        };
+        let edits = drop_edits(&b, Drag::Col(0), 0, 3).unwrap();
+        assert_eq!(
+            edits,
+            vec![
+                swap(100, (0, 0), (0, 1)),
+                swap(100, (0, 1), (0, 2)),
+                swap(100, (0, 2), (0, 3))
+            ]
+        ); // B C D A
+        let back = drop_edits(&b, Drag::Col(3), 0, 0).unwrap();
+        assert_eq!(back[0], swap(103, (0, 3), (0, 2))); // D A B C
+        assert_eq!(back.len(), 3);
     }
 }

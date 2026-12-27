@@ -341,6 +341,11 @@ repeats the header and carries 32 bytes of data: the new value as text (`0`).
 Inferred: this is a write made by the user in the editor. If so, the capture is not strictly
 read-only.
 
+`nam.mon.pcapng` (2026-12-06) confirms it: 17 requests on the same parameter (161.2 – 200.8
+s) while the owner clicked through a footcontroller setting. Request `c` = the new value as a
+float (6.0, 5.0, 4.0, 1.0, 2.0, 3.0); reply `c` = the value normalised to 0..1 (6.0 gives
+0.5454 = 6/11, 1.0 gives 0.0909 = 1/11, so 12 steps) and the text (`6`, `5`, ...). (Seen)
+
 ### 4.16 Preset switch (fn 0x01 sub 0x27)
 
 Sent by AxeControl only. Request: `c` = preset number. The unit answers with a frame of the
@@ -405,10 +410,173 @@ buffer ended byte-identical to its start. For a shunt 0x38 offered 1026, the low
 preset did not use (1024, 1025 and 1028 were placed). A preset switch (sub 0x27) to the
 preset already loaded does not discard edit-buffer changes.
 
-Inferred: 0x36 `c` = 0 and 1 move left and right; not seen, so AxeControl does not send them.
-Not seen either: placing a block into a cell that holds another block, or 0x38 when no
-block of the type is free. AxeControl places only in empty or shunt cells and checks that
-the 0x38 reply belongs to the asked type.
+Inferred: 0x36 `c` = 0 and 1 move left and right; not seen, and Axe-Edit moves blocks
+sideways with 0x7A instead (below), so AxeControl does not send them. Not seen: 0x38 when no
+block of the type is free. AxeControl checks that the block it places belongs to the asked
+type.
+
+#### Swaps, replacing a block, more block types
+
+From `blocks.mon.pcapng` (2026-12-05, 296 s, bus 5 device 2, preset 116, fw 33.02):
+Axe-Edit III while the owner placed and removed Dynamic Distortion 1 and the MIDI block
+(NAM 1 was greyed out in the Quick Build panel), placed a shunt, dragged Reverb 1 one and
+two columns right and back, dropped a Delay from Quick Build on Reverb 1, placed Drive 3,
+and dragged blocks onto blocks vertically and sideways. The layout blobs (sub 0x2E) the
+editor polls show each edit's effect. (Seen)
+
+| Sub | Request | Reply `c` | Effect on the layout blob |
+|---|---|---|---|
+| 0x7A swap | block = effect id in the first cell; data, 3 bytes = from cell, to cell, 0 | the block of the previous grid edit (1027 after a shunt insert, 71 after placing Delay 2, 70 after swapping Delay 1); not either cell's | the two cells trade effect ids; each cell keeps its input mask, so the cables stay where they were |
+
+- Every drag was one 0x7A, with no select before it: Reverb 1 cell 56 to 62 (a shunt) and
+  back, 56 to 68 (a shunt two columns on) and back, Amp 1 cell 32 to 33 (Amp 2 below it),
+  Delay 1 cell 50 to 51 (Drive 3 below), Amp 2 cell 32 to 38 (Cab 1, next column) and back.
+  Every target held a block or a shunt; a 0x7A into an empty cell was not seen.
+- A Quick Build block dropped on a block is a plain place: select 56, 0x38 type 13 (offered
+  71), 0x32 Delay 2 (71), reply 66 = Reverb 1, which leaves the grid. Cell 56 kept its mask
+  and the next column its cable from it: the new block takes over the cables. No remove.
+- Placing Drive 3: 0x38 type 25 offered 119 (Drive 2), the editor placed 120, as with Delay 3
+  above. The cables into and out of it were drawn by hand afterwards.
+- Placing a shunt into an empty cell, the editor cabled it right away: 8 to 14 and 14 to 20.
+- Removing a block (0x33) cleared its cell and the next column's mask bit for its row.
+- Block types: Dynamic Distortion is type 59, first free id 202 (the reply to 0x38 type 59,
+  placed into a shunt cell: insert reply 1027). The MIDI block is type 53, id 190
+  (`MIDIBLOCK` in the catalog). NAM: not seen here, see below.
+
+#### NAM block
+
+From `nam.mon.pcapng` (2026-12-06, 260 s, bus 5 device 2, preset "Edge of Breakup", fw
+33.02): Axe-Edit III placing a NAM block, opening its editor, then the footcontroller pages.
+(Seen)
+
+- Placing NAM 1: select cell 56, 0x38 type 60 offered 206, 0x32 effect 206 type 60, reply
+  1028 (the shunt it replaced). The cell kept its input mask 0x4.
+- Descriptor of 206: `NAM Player 1`, tag `NAM`, type 60, instance 0, 27 parameters, channel
+  count 4. Cache section 60 (5.6) has 27 records: it is NAM.
+- Its editor read parameters 0 – 7 and 10 – 15 (sub 0x1A) and polled 1, 2, 4, 5, 10, 11, 12
+  with sub 0x39 (1407 requests over 146 s). Parameter 0 reads `<EMPTY>`: the profile slot,
+  empty all along, so no profile was loaded and no profile transfer is in this capture.
+  Others: 1 `0.0 dB`, 3 `THRU`, 4 `ENGAGED`, 6 `NORMAL`, 7 `OFF`, 15 `470.0 pF`.
+- AxeControl reads the same parameters (0 – 7, 10 – 15, sub 0x1A, read-only) when a NAM
+  block is selected and after each preset re-read, and shows parameter 0 as the block's
+  model. The parameter names are unknown: neither the unit nor Axe-Edit's layouts give them.
+- No other grid edit. AxeControl's catalog has no family for type 60 (nor 59). It places
+  NAM 1 and 2 (206, 207; 207 inferred) from the Quick Build palette, checked by id range.
+
+AxeControl swaps a block dropped on a block or shunt, moves a block into an empty cell up
+or down its column (0x36), and into an empty cell of another column with seen edits only:
+a shunt placed in the target (0x32), swapped with the block (0x7A), the shunt left behind
+routed to the block (or removed when the block had no cables). A block fed from the left
+never moves left, one feeding the right never right. It moves columns by swaps where every row pairs two occupied or
+two empty cells, and places Quick Build blocks with a plain 0x32 whatever the cell holds.
+`examples/grid_check.rs` probes a 0x7A into an empty cell.
+
+### 4.21 Foot controller layouts (block 199)
+
+From `nam.mon.pcapng` (161 – 243 s): Axe-Edit III's FC pages read the Footcontroller block
+(199) with sub 0x1A (4.6), 1207 requests on 371 ids, and sub 0x1B on 227. Parameter
+`base + layout x 12 + switch` (layout 0 – 8, switch 0 – 11) holds one field of one switch;
+switches number as in the FC manual (FC-12: 1 – 6 bottom row, 7 – 12 top row). (Seen)
+
+| Base | Field | Examples |
+|---|---|---|
+| 0 | Tap category | `Preset`, `Bank`, `Scene`, `Effect`, `Looper`, `Utility`, `Layout`, `Per-Preset`, `Unassigned` |
+| 108 | Tap function | `Select`, `Select in Bank`, `Inc / Dec` |
+| 216 – 863 | Tap values | sparse ids at strides of 6 and 12; meaning not mapped |
+| 972 | Hold category | `Utility`, `Unassigned` |
+| 1080 | Hold function | `Tuner`, `Reveal Hold`, `--` |
+| 1188 – 1835 | Hold values | sparse; not mapped |
+| 1944 + 32 x layout | layout name | `PERFORM 1`, `SCENES`, ... `MstrLayout` (layout 9, the Master Layout Menu) |
+| 5603 – 5614 | mini-display texts | `LOOPER`, `Scene 1`, `Bank -1`, preset names cut to 10 characters |
+
+Layout 2 (`SCENES`) reads Scene x 4, Preset, Utility, Scene x 4, Preset, Utility: the FC-12
+factory Scenes layout (manual p. 18) switch for switch, which fixes the order. The capture
+read layouts 1 – 7 only (ids up to 83 and 1163); AxeControl reads the same table for all
+nine. Block 199 stays out of the definition walk (`NEVER_WALKED`); these are value reads.
+
+#### Writes
+
+From `fcedit.mon.pcapng` (2026-12-06, 840 s, bus 5 device 2, fw 33.02): Axe-Edit III's FC
+editor while the owner edited layout 8 switch 7 (index 90) and renamed layout 8. Every write
+is the typed set of 4.15: `c` = the new value as a float (an option index, or a character
+code), and the echo carries the value's position 0..1 in `c` and its text. (Seen)
+
+| Param | Field | Writes, with the echo's text |
+|---|---|---|
+| 90 = 0 + 90 | Tap category | 3 `Scene` (3/13), 6 `Layout` |
+| 198 = 108 + 90 | Tap function | 2 `Inc / Dec` (2/2: Layout has three functions), 0 `Select` |
+| 1062 = 972 + 90 | Hold category | 5 `Utility`, 0 `Unassigned` |
+| 306 = 216 + 90 | Tap mini-display label | 5 `Custom` (5/5), 1 `Destination #` |
+| 864 | Inc / Dec step of that switch | 1 `+1`, 4 `+4` (4/4) |
+| 4708 = 4618 + 90 | ring colour | 2 `Orange`, 1 `Red` (1/12: 13 colours) |
+| 3231 – 3241 = 2241 + 90 x 11 + i | Tap custom label, 11 characters | `P`, `i`, `i`, `p`, `o`, then 0 |
+| 2168 – 2199 = 1944 + 7 x 32 + i | layout 8 name, 32 characters | `t`, `e`, `s`, `t`, then 0 to the end |
+| 5602 | the editor's current layout, 0 – 11 | 7, every 3 s while the editor is open |
+
+A text field is written one character per parameter in one burst, about 0.2 ms apart; the
+echo of each shows the whole field so far (`PMAIN>` after the first character over
+`<MAIN>`). Reading the first parameter of the field (sub 0x1A) returns the whole text.
+
+The category list is the same for Tap and Hold, read with sub 0x1F on params 0 and 972 in
+the same session: `Unassigned`, `Bank`, `Preset`, `Scene`, `Effect`, `Utility`, `Layout`,
+`Control Switch`, `Looper`, `Per-Preset`, `View`, `Setlist`, `Song`, `Song Section`.
+
+During this session Axe-Edit rebuilt its definitions cache: sub 0x1C on every block,
+Footcontroller (199) and per-preset footcontroller (200) included but only at the ids of
+cache sections 56 and 57 (5.4), with no ill effect. AxeControl's walk still skips both.
+
+`colors.mon.pcapng` (2026-12-06): the owner gave switches 7 – 12 then 1 – 6 of layout 8
+each a colour, in the order of Axe-Edit's selector, then set the last back to Default. The
+echoes name all 13 colours: 0 `Default`, 1 `Red`, 2 `Orange`, 3 `Yellow`, 4 `Green`, 5
+`Blue`, 6 `Cyan`, 7 `Purple`, 8 `White`, 9 `Pink`, 10 `Teal`, 11 `Yellow-Green`, 12 `Off`.
+A `Default` ring takes its Tap category's colour (manual p. 2: presets green, banks yellow);
+where the unit keeps the category colours is not found yet. Global (block 1) parameter 7499
+is the FC6/FC-12 compatibility mode, labels `Normal (Sw. 1-6)` and
+`FC-12 Mode (Sw. 1-3/7-9)` (sub 0x1F); Global 6105 – 6111 and 14645 – 14647, polled with
+sub 0x1B (raw 2, 4, 1, 6, 5, 3, 9 and 2, 4, 1), have no definition and are not identified.
+
+Not seen: writes to Hold functions or to the values of other functions, and a per-preset
+override (block 200 was only read). AxeControl writes the Tap and
+Hold categories, the Tap function (a step to the next or previous index, never past the
+position 1.0 the unit reports), the ring colour and layout names, and nothing else.
+
+### 4.22 Live meters (sub 0x19)
+
+Request: block, param, `c` = 0, no data, 23 bytes; the tuner poll is the same with block
+0x23 param 2. The reply echoes block and param, with an f32 in `c`. (Seen: `grid.mon.pcap`,
+Axe-Edit polling Compressor 1 params 25 and 28 about every 70 ms; param 25 read 1.0,
+param 28 0.0307.)
+
+AxeControl reads the output meters this way, from upstream forgefx-midi v0.7.0: Output 1..4
+are blocks 42..45, params 16 (left) and 17 (right). Upstream reads the value as RMS energy,
+dB = 10·log10(v), which it checked on an FM3 only. (Inferred for the III: no capture of
+Axe-Edit's output meter yet.)
+
+### 4.23 NAM model transfer (fn 0x54 / 0x55 / 0x56)
+
+Inferred: static analysis of Axe-Edit III 1.15.04 (`Axe-Edit III.exe`, decompiled with kuna;
+the reports `TONE3000-report-2-model-pipeline.md` and `-3-device-transfer.md` next to the
+executable). Not yet seen on the wire. Since 2026-12-13 AxeControl sends them on the
+owner's request, on an explicit click only (audition, or install after a confirmation): the
+driver checks the whole transfer with `parse_transfer` first, sends the 130 frames 30 ms
+apart (a guess; Axe-Edit hands them to a paced MIDI layer, `SysExMultiMsgTimer`), and
+reports every frame the unit sends meanwhile. Audition only transfers to the Scratch Pad
+(`A3DeviceManager::vfunc_13` sends nothing else); Axe-Edit's help says it sets NAM Player 1
+to the Scratch Pad, so the unit presumably does that on its own.
+
+- A NAM A2 `.nam` file (JSON, `architecture` = `SlimmableContainer`) becomes a 16,384-word
+  image: 7 text fields of 8 words (name, modeled_by, gear_make, gear_model, gear_type,
+  tone_type, trainer; 31 ASCII characters, name word 7 OR 0x60000000), the 32-byte content
+  hash, loudness, gain, input and output level (f32), the 1,871 weights of the smallest
+  sub-model, the 12,146 of the largest, 10 knob values, then zeros.
+- Transfer: one 'T' frame (fn 0x54, payload `target, slot lo, slot hi, 0, 0, 1`; target
+  0x7F = NAM Scratch Pad, 0x00 = user slot), 128 'U' frames (fn 0x55, `00 01` = 128 words,
+  then 5 septets per word, least significant first), one 'V' frame (fn 0x56, the XOR of all
+  words in 5 septets). Usual Fractal checksum. 83,227 bytes in all.
+- Fn 0x1C with `bank, slot lo, slot hi` asks the unit for a stored model (Axe-Edit's NAM
+  manager reads names back this way and treats `<EMPTY>` as a free slot).
+- Requires firmware 33.00 or later. Open: the unit's answer to each frame, the pacing, the
+  number of slots, how a NAM block selects a slot (its parameter 0 reads the slot's name).
 
 ## 5. Cache file format
 
@@ -573,15 +741,16 @@ the section. "Walked" tells whether AxeControl's definition walk covers them.
 | 56 | 10 | 10 | 2 | Footcontroller | 199 | no |
 | 57 | 50 | 50 | 50 | per-preset footcontroller | 200 | no |
 | 58 | 350 | 350 | 0 | Performance Mode | 201 | no |
-| 59 | 14 | 14 | 5 | DYNDIST (inferred) | ? | no |
-| 60 | 27 | 25 | 7 | unidentified | ? | no |
+| 59 | 14 | 14 | 5 | DYNDIST | 202 | no |
+| 60 | 27 | 25 | 7 | NAM | 206 | no |
 
 Types 6 (shunt) and 27 have no section. The five Input sections are identical to each other,
 and so are the four Output sections.
 
 How each row was identified: types 2, 7, 8, 10, 11, 12, 13, 16, 25, 41, 46, 50, 56 and 58 by
-a block descriptor in the capture; type 57 by value reads of block 200; types 51, 52, 55 and
-59 by matching AxeControl's catalog for that family; the others by matching the live walk in
+a block descriptor in the capture; type 60 by the descriptor of block 206 (4.20); types 53 and
+59 by Axe-Edit placing effect 190 and 202 (4.20); type 57 by value reads of block 200; types
+51, 52, 55 and 59 by matching AxeControl's catalog for that family; the others by matching the live walk in
 `axe3/live/defs-33.02.json`, with every typecode equal.
 
 ## 6. Cross-checks

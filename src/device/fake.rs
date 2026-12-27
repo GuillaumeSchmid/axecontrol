@@ -145,11 +145,65 @@ fn preset_reply(frame: &[u8], dump: &[Vec<u8>], name: &mut String, scene: &mut u
             let index = p.get(5..7).map_or(0, |c| sysex::decode14(c[0], c[1]));
             vec![directory_reply(index, name)]
         }
-        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [sub @ 0x30..=0x38, 0, p @ ..])
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [sub @ (0x09 | 0x1a | 0x1b), 0, p @ ..])
+            if p.len() >= 4
+                && (sysex::decode14(p[0], p[1]) == super::fc::BLOCK
+                    || axe3::NAM_EIDS.contains(&sysex::decode14(p[0], p[1]))) =>
+        {
+            let nam = axe3::NAM_EIDS.contains(&sysex::decode14(p[0], p[1]));
+            // Foot controller (`fc::fake_text`): texts for reads, raw value 0, and an echo
+            // for writes, whose text is empty. Silence for an id it has no text for.
+            let pid = sysex::decode14(p[2], p[3]);
+            let mut r = vec![*sub, 0];
+            r.extend(&p[..4]);
+            r.extend([0; 7]);
+            if *sub == axe3::SUB_RAW_VALUE {
+                r.extend([0, 0]);
+                return reply(axe3::FN_PARAMETER_SETGET, &r);
+            }
+            let text = match *sub {
+                0x09 => String::new(),
+                // NAM Player 1 as in nam.mon.pcapng, with a model in its slot.
+                _ if nam => match pid {
+                    0 => "Plexi Crunch".into(),
+                    1 => "0.0 dB".into(),
+                    3 => "THRU".into(),
+                    4 => "ENGAGED".into(),
+                    15 => "470.0 pF".into(),
+                    _ => String::new(),
+                },
+                _ => match super::fc::fake_text(pid) {
+                    Some(t) => t,
+                    None => return vec![],
+                },
+            };
+            let mut raw = text.into_bytes();
+            raw.resize(32, 0);
+            r.extend([32, 0]);
+            r.extend(sysex::pack_septets_chunked(&raw));
+            reply(axe3::FN_PARAMETER_SETGET, &r)
+        }
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [axe3::SUB_STATE_READ, 0, p @ ..])
+            if p.len() >= 4 && axe3::OUTPUT_EIDS.contains(&sysex::decode14(p[0], p[1])) =>
+        {
+            // Output meters: a steady -10 dB left, -12 dB right.
+            let level: f32 = if p[2] == axe3::OUTPUT_VU_LEFT as u8 {
+                0.1
+            } else {
+                0.063
+            };
+            let bits = level.to_bits();
+            let mut r = vec![axe3::SUB_STATE_READ, 0];
+            r.extend(&p[..4]);
+            r.extend((0..5).map(|i| ((bits >> (7 * i)) & 0x7f) as u8));
+            r.extend([0; 4]);
+            reply(axe3::FN_PARAMETER_SETGET, &r)
+        }
+        (axe3::MODEL, axe3::FN_PARAMETER_SETGET, [sub @ (0x26 | 0x30..=0x38), 0, p @ ..])
             if p.len() >= 13 =>
         {
-            // Grid edits: answered like the unit (select echoes its cell, a free-id query names
-            // the type's first block), but the dump does not change.
+            // Saves and grid edits: answered like the unit (select echoes its cell, a free-id
+            // query names the type's first block), but the dump does not change.
             let mut r = vec![*sub, 0];
             r.extend(&p[..9]);
             r.extend([0; 4]);

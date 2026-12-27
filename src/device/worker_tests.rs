@@ -124,6 +124,7 @@ fn timing() -> Timing {
     Timing {
         idle: Duration::from_millis(20),
         tuner: Duration::from_millis(20),
+        meters: Duration::from_secs(3600),
         slow: Duration::from_secs(3600),
         debounce: Duration::from_millis(40),
         max_wait: Duration::from_secs(3600),
@@ -1056,4 +1057,106 @@ fn commands_wait_during_name_load() {
         !sent.contains(&axe3::build_set_param(66, 1, 1234)),
         "coalesced"
     );
+}
+
+#[test]
+fn edits_mark_the_preset_edited_until_it_is_saved_in_place() {
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    let edited = |e: &Event| match e {
+        Event::Edited(b) => Some(*b),
+        _ => None,
+    };
+    tx.send(Command::SetBypass {
+        eid: 46,
+        bypassed: true,
+    })
+    .unwrap();
+    assert!(wait(&rx, edited));
+    tx.send(Command::SavePreset {
+        from: 0,
+        slot: 0,
+        overwrite: true,
+    })
+    .unwrap();
+    assert!(!wait(&rx, edited));
+    assert!(link.fake.sent().contains(&axe3::build_store_preset(0)));
+    // a preset switch drops the edits too
+    tx.send(Command::SetChannel { eid: 58, ch: 1 }).unwrap();
+    assert!(wait(&rx, edited));
+    tx.send(Command::SelectPreset(3)).unwrap();
+    assert!(!wait(&rx, edited));
+}
+
+#[test]
+fn a_save_to_another_slot_loads_it_and_never_overwrites_unasked() {
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    let save = |from, slot, overwrite| {
+        tx.send(Command::SavePreset {
+            from,
+            slot,
+            overwrite,
+        })
+        .unwrap()
+    };
+    let error = |e: &Event| match e {
+        Event::Error(e) => Some(e.clone()),
+        _ => None,
+    };
+    save(0, 2, false); // the fake's slot 2 holds "Still Blue"
+    assert!(wait(&rx, error).contains("not empty"));
+    save(7, 300, true); // the unit is on preset 0
+    assert!(wait(&rx, error).contains("changed preset"));
+    let stores = |f: &Vec<u8>| f[5] == 0x01 && f[6] == axe3::SUB_STORE_PRESET;
+    assert!(!link.fake.sent().iter().any(stores), "nothing stored");
+
+    save(0, 300, false);
+    let end = Instant::now() + Duration::from_secs(5);
+    let select = axe3::build_switch_preset(300);
+    while !link.fake.sent().contains(&select) {
+        assert!(Instant::now() < end, "slot 300 not loaded");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let sent = link.fake.sent();
+    let at = |f: &Vec<u8>| sent.iter().position(|s| s == f);
+    assert!(at(&axe3::build_store_preset(300)).expect("stored") < at(&select).unwrap());
+}
+
+#[test]
+fn nam_transfers_go_out_whole_or_not_at_all() {
+    use crate::codec::nam;
+    let link = TestLink::new();
+    let (tx, rx) = connected(&link, timing());
+    let image = vec![0x1234_5678; nam::IMAGE_WORDS];
+    let frames = nam::transfer(&image, nam::Target::Slot(3), axe3::MODEL);
+    // 130 frames paced by the driver's NAM gap: longer than `wait` allows.
+    let nam_sent = |rx: &Receiver<Event>| loop {
+        match rx.recv_timeout(Duration::from_secs(20)).expect("NamSent") {
+            Event::NamSent(r) => break r,
+            _ => continue,
+        }
+    };
+    let sent_nam = |link: &TestLink| {
+        link.fake
+            .sent()
+            .iter()
+            .filter(|f| [nam::FN_HEADER, nam::FN_DATA, nam::FN_FOOTER].contains(&f[5]))
+            .count()
+    };
+    // Broken (no footer): refused before anything is sent.
+    tx.send(Command::SendNam(frames[..129].to_vec())).unwrap();
+    let r = nam_sent(&rx);
+    assert_eq!(r, Err(()));
+    assert_eq!(sent_nam(&link), 0);
+    tx.send(Command::SendNam(frames.clone())).unwrap();
+    let r = nam_sent(&rx);
+    assert_eq!(r, Ok(vec![])); // the fake unit answers nothing
+    let out: Vec<_> = link
+        .fake
+        .sent()
+        .into_iter()
+        .filter(|f| [nam::FN_HEADER, nam::FN_DATA, nam::FN_FOOTER].contains(&f[5]))
+        .collect();
+    assert_eq!(out, frames);
 }

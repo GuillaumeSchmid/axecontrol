@@ -58,6 +58,7 @@ const EFFECT_BASES: &[(u16, &str)] = &[
     (182, "Send"),
     (186, "Return"),
     (191, "Multiplexer"),
+    (206, "NAM"), // not upstream: NAM Player 1 (assets/nam.mon.pcapng)
 ];
 
 /// presetBody.ts:109-119 (SHARED_TYPE_LOCS) and :179 (III typeLocations: Amp/Delay/Reverb at

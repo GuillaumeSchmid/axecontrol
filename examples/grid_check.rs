@@ -7,6 +7,10 @@
 //! 33.02), so after a failure reload the preset on the unit before saving anything.
 //! Needs an empty column-2 row-4 cell and a block in row 2 of columns 1 and 2, as in
 //! preset 1 "Bzerk Clean". Run with AxeEdit closed: `cargo run --example grid_check`.
+//!
+//! Then it probes the one block drag the app does not send yet, and prints what the unit
+//! did: a swap (sub 0x7A, protocol-analysis.md 4.20) of a block into an empty cell to its
+//! right, then back. The grid must again equal the start.
 
 #[path = "../src/calibration.rs"]
 mod calibration;
@@ -19,6 +23,7 @@ mod codec;
 #[path = "../src/device/mod.rs"]
 mod device;
 
+use codec::axe3;
 use device::driver::{Axe3Driver, GridEdit};
 use device::link::{Dir, MidirLink};
 use std::collections::BTreeMap;
@@ -142,6 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GridEdit::Insert {
             cell: cell(4, 2),
             type_id: 13,
+            eid: None,
         },
         Box::new(|g| {
             g.insert((4, 2), (71, 0)); // Delay 2, the first free one; no cables
@@ -170,6 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GridEdit::Insert {
             cell: cell(4, 2),
             type_id: 6,
+            eid: None,
         },
         Box::new(move |g| {
             g.insert((4, 2), (free_shunt, 0));
@@ -203,6 +210,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if !failed {
+        failed = !probe_swap_into_empty(&mut d, &start)?;
+    }
+
     d.set_tap(None);
     let end = grid(&mut d)?;
     if end == start {
@@ -217,4 +228,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("all steps passed");
     Ok(())
+}
+
+/// A block, not a shunt, at `(row, col)`.
+fn is_block(g: &Grid, row: u8, col: u8) -> bool {
+    g.get(&(row, col))
+        .is_some_and(|v| v.0 < axe3::FIRST_SHUNT_ID)
+}
+
+/// Prints how `got` differs from `before`.
+fn report(what: &str, before: &Grid, got: &Grid) {
+    println!("{what}:");
+    if got == before {
+        println!("  no change");
+    } else {
+        diff(before, got);
+    }
+}
+
+/// Swap `eid` from cell `from` to `to`; prints the unit's reply.
+fn swap(d: &mut Axe3Driver, eid: u16, from: u8, to: u8) -> Result<(), Box<dyn std::error::Error>> {
+    let c = d.grid_ask(
+        &axe3::build_grid_swap(eid, from, to),
+        axe3::SUB_GRID_SWAP,
+        "swap",
+    )?;
+    println!("  swap {eid} {from} -> {to}: reply c={c}");
+    Ok(())
+}
+
+/// A block swapped into the empty cell on its right, then back. Returns false if the grid
+/// did not come back.
+fn probe_swap_into_empty(
+    d: &mut Axe3Driver,
+    start: &Grid,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let Some(&(row, col)) = start
+        .keys()
+        .find(|&&(r, c)| c + 1 < 14 && is_block(start, r, c) && !start.contains_key(&(r, c + 1)))
+    else {
+        println!("probe: no block with an empty cell to its right; skipped");
+        return Ok(true);
+    };
+    let eid = start[&(row, col)].0;
+    println!(
+        "probe: swap r{row} c{col} into the empty r{row} c{}",
+        col + 1
+    );
+    swap(d, eid, cell(row, col), cell(row, col + 1))?;
+    let moved = grid(d)?;
+    report("  after the swap", start, &moved);
+    if moved == *start {
+        return Ok(true);
+    }
+    if moved.get(&(row, col + 1)).map(|v| v.0) != Some(eid) {
+        println!("  the block is not one cell right; not undoing");
+        return Ok(false);
+    }
+    println!("probe: swap it back");
+    swap(d, eid, cell(row, col + 1), cell(row, col))?;
+    let end = grid(d)?;
+    report("  after the swap back, against the start", start, &end);
+    Ok(end == *start)
 }

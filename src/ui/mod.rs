@@ -2,11 +2,16 @@
 mod app_tests;
 mod block;
 mod capture;
+mod fc;
 mod grid;
+mod meters;
+mod palette;
 mod presets;
+mod save;
 mod state;
 mod test_id;
 pub mod theme;
+mod tone3000;
 mod topbar;
 mod transport;
 mod widgets;
@@ -32,6 +37,7 @@ pub struct AxeApp {
     calibration: Calibration,
     capture: capture::CaptureUi,
     presets: presets::PresetsUi,
+    t3k: tone3000::T3kUi,
 }
 
 /// `AXECONTROL_FAKE=<.syx>` runs against a fake unit; otherwise the first Fractal MIDI port.
@@ -85,6 +91,7 @@ impl AxeApp {
             calibration,
             capture: Default::default(),
             presets: Default::default(),
+            t3k: Default::default(),
         }
     }
 }
@@ -157,6 +164,7 @@ impl eframe::App for AxeApp {
             );
             presets::show(ui, &mut self.state, &mut self.presets, &self.tx);
             egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+            save::show(ui.ctx(), &mut self.state, &self.tx);
         }
     }
 }
@@ -172,11 +180,11 @@ impl AxeApp {
 
     /// Axe-Edit's keyboard shortcuts for what this app can do: Space bypasses or engages the
     /// selected block, Ctrl+1..8 selects a scene, Ctrl+T opens the tuner, P the preset
-    /// list, the arrows move the grid selection; Escape leaves route mode. Off while a text
-    /// field has the keyboard.
+    /// list, the arrows move the grid selection, Delete (or Backspace) removes the selected block; Escape leaves route mode and closes the block
+    /// palette. Off while a text field has the keyboard or the save dialog is open.
     fn shortcuts(&mut self, ui: &egui::Ui) {
         use egui::Key;
-        if ui.ctx().egui_wants_keyboard_input() {
+        if self.state.save.is_some() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         const SCENES: [Key; 8] = [
@@ -189,7 +197,7 @@ impl AxeApp {
             Key::Num7,
             Key::Num8,
         ];
-        let (space, tuner, presets, scene, arrow, escape) = ui.input(|i| {
+        let (space, tuner, presets, scene, arrow, escape, delete) = ui.input(|i| {
             // The event's own modifiers: held keys are not in `i.modifiers` when a script
             // injects the key.
             let hit = |key: Key, command: bool| {
@@ -224,10 +232,12 @@ impl AxeApp {
                 SCENES.iter().position(|k| hit(*k, true)),
                 arrows.iter().find(|a| hit(a.0, false)).map(|a| a.1),
                 hit(Key::Escape, false),
+                hit(Key::Delete, false) || hit(Key::Backspace, false),
             )
         });
         if escape {
             self.state.route = None;
+            self.state.palette = false;
         }
         if let (true, Some(eid)) = (space, self.state.selected) {
             self.toggle_bypass(eid);
@@ -243,6 +253,17 @@ impl AxeApp {
         }
         if !self.state.can_write() {
             return;
+        }
+        if delete
+            && let Some((row, col)) = self.state.selected_cell
+            && let Some(body) = &self.state.body
+            && grid::cell_at(body, row, col).is_some()
+        {
+            let cell = col * grid::ROWS as u8 + row;
+            let _ = self.tx.send(Command::GridEdit(vec![
+                crate::device::driver::GridEdit::Remove { cell },
+            ]));
+            self.state.selected = None;
         }
         if let Some(i) = scene {
             self.state.scene = i as u8; // 0..8
@@ -268,6 +289,10 @@ impl AxeApp {
             self.state.connection = ConnState::Connecting;
         }
         ui.separator();
+        if self.state.fc.open {
+            fc::show(ui, &mut self.state, &self.tx);
+            return;
+        }
         transport::show(ui, &mut self.state, &mut self.transport, &self.tx);
         ui.separator();
         // The grid has a minimum cell width; scroll rather than overflow a narrow window.
@@ -286,6 +311,25 @@ impl AxeApp {
                 }
             }
             Some(grid::Pick::Plug(_)) => {}
+            Some(grid::Pick::Drop(drag, row, col)) if self.state.can_write() => {
+                let edits = self
+                    .state
+                    .body
+                    .as_ref()
+                    .and_then(|b| grid::drop_edits(b, drag, row, col));
+                if let Some(edits) = edits {
+                    let _ = self.tx.send(Command::GridEdit(edits));
+                    // The moved block stays selected; the re-read shows it there.
+                    if let grid::Drag::Block(..) = drag {
+                        self.state.selected_cell = Some((row, col));
+                    }
+                }
+            }
+            Some(grid::Pick::Drop(..)) => {}
+            Some(grid::Pick::Palette(row, col)) => {
+                self.state.select_cell(row, col);
+                self.state.palette = true;
+            }
             Some(grid::Pick::Bypass(eid)) => {
                 self.state.select_block(eid);
                 self.toggle_bypass(eid);
@@ -306,6 +350,12 @@ impl AxeApp {
         });
         ui.separator();
         // Read-only while the walk runs: edits would only queue behind it.
+        if self.state.palette {
+            if palette::show(ui, &self.state, catalog::current()) {
+                self.state.palette = false;
+            }
+            return;
+        }
         ui.add_enabled_ui(self.state.walk.is_none(), |ui| {
             block::show(
                 ui,
@@ -315,5 +365,8 @@ impl AxeApp {
                 &self.tx,
             )
         });
+        if let Some(eid) = self.state.selected {
+            tone3000::show(ui, &mut self.t3k, eid, &mut self.state, &self.tx);
+        }
     }
 }
